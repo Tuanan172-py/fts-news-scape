@@ -97,7 +97,8 @@ def article_contract(cfg: dict[str, Any] | None = None) -> str:
     Raises:
         ValueError: If the configured value is not a known contract variant.
     """
-    value = str(((cfg or load_config()).get("article") or {}).get("contract") or "v2").strip()
+    raw = ((load_config() if cfg is None else cfg).get("article") or {}).get("contract")
+    value = "v2" if raw is None else str(raw).strip()
     if value not in ARTICLE_CONTRACTS:
         raise ValueError(f"article.contract must be one of {ARTICLE_CONTRACTS}, got {value!r}")
     return value

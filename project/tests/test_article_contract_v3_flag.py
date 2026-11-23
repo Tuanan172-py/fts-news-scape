@@ -387,3 +387,13 @@ def test_catalog_side_v3_compares_with_the_catalog(tmp_path, monkeypatch):
     assert article_run.catalog_side_v3()[0] is True
     (tmp_path / "ARTICLE_SYSTEM_CORE_V3.md").write_text(content + "\nlệch\n", encoding="utf-8")
     assert article_run.catalog_side_v3()[0] is False
+
+
+def test_contract_flag_reads_only_the_given_config_and_rejects_empty():
+    """An empty config means the default; an explicit empty value is an error (R2 finding)."""
+    from src.ops.config import article_contract
+    assert article_contract({}) == "v2"
+    assert article_contract({"article": {}}) == "v2"
+    assert article_contract({"article": {"contract": "v3"}}) == "v3"
+    with pytest.raises(ValueError):
+        article_contract({"article": {"contract": ""}})
