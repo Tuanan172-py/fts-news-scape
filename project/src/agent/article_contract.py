@@ -151,6 +151,53 @@ _VIETNAMESE_DIACRITICS_RE = re.compile(
 )
 
 
+_WORD = re.compile(r"[a-z0-9]+")
+# Function words that every Vietnamese news text shares; they carry no evidence about which article it is.
+_FILLER = frozenset(
+    "va cua cho cac nhung mot la da duoc voi tu tai trong khi den nay co khong se ve nhu tren theo de lai "
+    "bi hon gan nam thang ngay nguoi ty dong".split())
+MISASSIGN_OWN_MAX = 0.35
+MISASSIGN_MARGIN = 0.2
+
+
+def _content_words(text: str) -> set[str]:
+    folded = unicodedata.normalize("NFD", str(text).replace("đ", "d").replace("Đ", "D").lower())
+    bare = "".join(c for c in folded if unicodedata.category(c) != "Mn")
+    return {w for w in _WORD.findall(bare) if len(w) > 1 and w not in _FILLER}
+
+
+def misassigned_records(records: dict[str, dict], articles: dict[str, dict]) -> dict[str, str]:
+    """Records whose summary describes another article of the same packet, mapped to that article's index.
+
+    A model can return a record under the wrong ``i``; its summary and entities then land on another article
+    (7.2% of published rows on 2026-11-13). This is a validation check, not recognition: it never edits a
+    record, it only says which ones must not be published under their index.
+
+    Args:
+        records: Model records by packet index (``"i"`` as a string), each with summary ``s``.
+        articles: Packet articles by the same index, each with title ``t`` and paragraphs ``p``.
+
+    Returns:
+        ``{index: other_index}`` for each record whose summary shares under ``MISASSIGN_OWN_MAX`` of its
+        content words with its own article and at least ``MISASSIGN_MARGIN`` more with another article.
+    """
+    source = {i: _content_words(" ".join(str(x) for x in [a.get("t"), *(a.get("p") or [])] if x is not None))
+              for i, a in articles.items()}
+    out: dict[str, str] = {}
+    for i, rec in records.items():
+        words = _content_words(rec.get("s") or "")
+        if not words or i not in source:
+            continue
+        share = {j: len(words & src) / len(words) for j, src in source.items()}
+        own = share.pop(i)
+        if not share:
+            continue
+        best = max(share, key=share.get)
+        if own < MISASSIGN_OWN_MAX and share[best] > own + MISASSIGN_MARGIN:
+            out[i] = best
+    return out
+
+
 def has_vietnamese_diacritics(text: str) -> bool:
     """Check whether a string has at least one accented Vietnamese character.
 
@@ -347,7 +394,7 @@ def _is_int(value: Any) -> bool:
 
 def validate_record(rec: dict, paragraphs: list[str],
                     counters: dict[str, int] | None = None,
-                    title: str = "") -> tuple[dict | None, list[str]]:
+                    title: str = "", impacts: bool = False) -> tuple[dict | None, list[str]]:
     """Validate a compact record and normalize it to the standard form.
 
     Only two mechanical normalizations apply: remove duplicate entity pairs and duplicate
@@ -359,17 +406,20 @@ def validate_record(rec: dict, paragraphs: list[str],
         paragraphs: Paragraphs `p` of the article in the packet.
         counters: Accumulating counters for normalization and warnings.
         title: Article title, used to check that Vietnamese diacritics are preserved.
+        impacts: Validate under ``article-compact-v3`` (draft ADR-0028): ``x`` is required and
+            checked by ``impact_contract.validate_impacts``. Off by default, so v2 is unchanged.
 
     Returns:
         Pair of the normalized record (or None) and the list of error codes; the list is empty when valid.
     """
     cnt = counters if counters is not None else {}
     errs: list[str] = []
+    required = (*REQUIRED_KEYS, "x") if impacts else REQUIRED_KEYS
 
     for key in rec:
-        if key not in REQUIRED_KEYS and key not in OPTIONAL_KEYS:
+        if key not in required and key not in OPTIONAL_KEYS:
             errs.append(f"unknown_key:{key}")
-    for key in REQUIRED_KEYS:
+    for key in required:
         if key not in rec:
             errs.append(f"missing:{key}")
     if errs:
@@ -457,6 +507,12 @@ def validate_record(rec: dict, paragraphs: list[str],
         if title_summary_misaligned(title, evidence):
             errs.append("summary_title_mismatch")
 
+    rated = None
+    if impacts and not errs:
+        from .impact_contract import validate_impacts
+        rated, impact_errs = validate_impacts(rec["x"], entities)
+        errs.extend(impact_errs)
+
     if errs:
         return None, errs
     out = {
@@ -471,6 +527,8 @@ def validate_record(rec: dict, paragraphs: list[str],
     }
     if "ek" in rec:
         out["ek"] = rec["ek"]
+    if impacts:
+        out["x"] = rated
     return out, []
 
 
