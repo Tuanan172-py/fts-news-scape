@@ -53,7 +53,7 @@ if dry:
     sys.exit(0)
 
 # Temp data root with the same relative layout; v3 forced in-process.
-root = work / "data"
+root = work / "temp_root"
 (root / "agent_tasks" / "article").mkdir(parents=True, exist_ok=True)
 os.environ["MONOCLE_DATA_DIR"] = str(root)
 for k in ("NEWS_SCAPE_RESEARCH_DB_DIR", "NEWS_SCAPE_PUBLISH_DIR"):
