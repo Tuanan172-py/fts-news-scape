@@ -249,7 +249,13 @@ Acceptance:
 - [ ] Flag off: a replayed v2 batch gives the same rows as before P5, except the four new columns.
 - [ ] R2 confirms new columns last, default `v2`, and no remaining hardcoded v2 prefix path.
 
-Evidence: _(implementer fills in)_
+Evidence (2026-11-23, branch `m1/us058-v3`):
+- Commits: `803a861` whole-file copy, `07a592f` v3 prefix files, `4c314a1` flag, stamps, columns and tests.
+- Tests: new flag tests 24 passed; full suite 1239 passed. Three challenger files fail at collection before this branch and were ignored.
+- Replay: a fixture v2 batch gives the same rows as `1ff2dc5` in both outputs, except the four new columns.
+- Persistence: `x` and the stamps ride in `agent_outputs.output_json`, an existing JSON column. No ops DB schema change.
+- **DB schema change:** the research master `articles` table gains a nullable `analysis_meta_json` column through `master._migrate_schema`. It applies at M3.
+- `check_prefix` blocks on a stale v3 file only when the flag is `v3`.
 
 ## P6 — ADR-0027 live (operator-run)
 
