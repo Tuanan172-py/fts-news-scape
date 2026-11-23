@@ -188,6 +188,23 @@ def _with_event_kind(categories: str | None, event_kind: object) -> str:
     return ",".join(parts)
 
 
+# Content-record keys carried into the master as one JSON column (ADR-0028 D4).
+ANALYSIS_META_KEYS = ("x", "contract_version", "rubric_version", "prompt_hash")
+
+
+def analysis_meta_json(ag: dict) -> str | None:
+    """Pack the impact list and provenance stamps of a content record as JSON text.
+
+    Args:
+        ag: Parsed `agent_outputs.output_json`.
+
+    Returns:
+        JSON object text with the keys present, or None when the record has none.
+    """
+    meta = {k: ag[k] for k in ANALYSIS_META_KEYS if ag.get(k) is not None}
+    return json.dumps(meta, ensure_ascii=False, sort_keys=True) if meta else None
+
+
 def validate_row(row: tuple) -> tuple[GatedArticle | None, list[str]]:
     """Validate one joined candidate row and build its Research record.
 
@@ -313,6 +330,7 @@ def validate_row(row: tuple) -> tuple[GatedArticle | None, list[str]]:
         "analysis_provider": ag_provider or "",
         "analysis_model": ag_model or "",
         "analysis_at": ag_created,
+        "analysis_meta_json": analysis_meta_json(ag),
         "entity_at": l1_created,
         "entity_source": l1_source or "agent",
         "inherited_from": ag.get("inherited_from") or l1.get("inherited_from"),

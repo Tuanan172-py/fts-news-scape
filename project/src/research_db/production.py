@@ -35,7 +35,7 @@ TARGET_ENV = "NEWS_SCAPE_RESEARCH_DB_DIR"
 TARGET_FOLDER_NAME = "news"
 MANIFEST = "_manifest/latest.json"
 MANIFEST_SCHEMA = "news-research-production/1"
-OBT_SCHEMA = "obt/2"  # obt/2 adds the ADR-0033 point-in-time and story columns
+OBT_SCHEMA = "obt/3"  # obt/3 adds the ADR-0028 x and provenance columns after the obt/2 ones
 PARTITION_GLOB = "parquet/articles/*/*/*.parquet"
 _PART_RE = re.compile(r"^parquet/articles/year=(\d{4})/month=(\d{2})/part-(\d{4})(\d{2})(\d{2})\.parquet$")
 
@@ -159,13 +159,15 @@ def day_records(conn: sqlite3.Connection, day: str) -> list[dict[str, Any]]:
             "SELECT a.article_id, a.url, a.title, a.source_domain, a.published_at, a.fetched_at, "
             "a.summary, a.key_points_json, a.implication, a.sentiment, a.time_sensitivity, "
             "a.citations_json, a.symbols, a.categories, a.raw_sha256, a.analysis_provider, "
-            "a.analysis_at, a.entity_source, s.story_id, s.story_role, s.n_sources "
+            "a.analysis_at, a.entity_source, s.story_id, s.story_role, s.n_sources, "
+            "a.analysis_meta_json "
             "FROM articles a LEFT JOIN article_story s ON s.article_id = a.article_id "
             "WHERE a.published_date = ? "
             "ORDER BY COALESCE(a.published_at, a.fetched_at) DESC, a.article_id", (day,)):
         (aid, url, title, domain, pub, fetched, summary, kp, implication, sentiment, ts, cit,
          symbols, categories, raw_sha, provider, analysis_at, entity_source,
-         story_id, story_role, n_sources) = r
+         story_id, story_role, n_sources, analysis_meta) = r
+        meta = json.loads(analysis_meta) if analysis_meta else {}
         e = ents.get(aid, [])
         llm = list(dict.fromkeys(x[0] for x in e if x[4] in ("BOTH", "LLM_ONLY")))
         code = list(dict.fromkeys(x[0] for x in e if x[4] in ("BOTH", "CODE_ONLY")))
@@ -191,6 +193,8 @@ def day_records(conn: sqlite3.Connection, day: str) -> list[dict[str, Any]]:
             "first_seen_at": fetched, "published_at_precision": published_precision(pub),
             "analyzed_at": analysis_at, "story_id": story_id, "story_role": story_role,
             "story_n_sources": n_sources,
+            "x": meta.get("x"), "contract_version": meta.get("contract_version"),
+            "rubric_version": meta.get("rubric_version"), "prompt_hash": meta.get("prompt_hash"),
         })
     return out
 

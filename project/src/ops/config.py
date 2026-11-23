@@ -43,7 +43,11 @@ DEFAULTS: dict[str, Any] = {
                "dead_letter_alert_delta": 50},
     "alerts": {"dedup_minutes": 30, "push_wave_info": False},
     "telegram": {"poll_timeout_seconds": 25},
+    "article": {"contract": "v2"},
 }
+
+# Article Lane output contracts selectable by `article.contract` (ADR-0028).
+ARTICLE_CONTRACTS = ("v2", "v3")
 
 
 def _merge(base: dict, override: dict) -> dict:
@@ -79,6 +83,24 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     if p.exists():
         data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     return _merge(DEFAULTS, data)
+
+
+def article_contract(cfg: dict[str, Any] | None = None) -> str:
+    """Return the active Article Lane contract variant, the only reader of `article.contract`.
+
+    Args:
+        cfg: Loaded configuration; read from `config/ops.yaml` when omitted.
+
+    Returns:
+        `v2` (article-compact-v2, the default) or `v3` (article-compact-v3).
+
+    Raises:
+        ValueError: If the configured value is not a known contract variant.
+    """
+    value = str(((cfg or load_config()).get("article") or {}).get("contract") or "v2").strip()
+    if value not in ARTICLE_CONTRACTS:
+        raise ValueError(f"article.contract must be one of {ARTICLE_CONTRACTS}, got {value!r}")
+    return value
 
 
 @dataclass(frozen=True)

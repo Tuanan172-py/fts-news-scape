@@ -20,6 +20,7 @@ from src.agent.article_contract import (
     result_meta,
     validate_response,
 )
+from src.agent.prefix import prefix_path
 from src.core import paths
 from src.core.staging import safe_atomic_write, safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -27,7 +28,6 @@ from src.core.stdio import force_utf8_stdio
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
 DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
 FALLBACK_MODELS = [
     "opencode/minimax-m3.1-flash-free",
@@ -120,17 +120,18 @@ class OpencodeRunner:
         Args:
             model: Primary model name to use.
             timeout_seconds: Maximum time to wait for the response of each batch.
-            core_text: Full system prefix text; None loads ARTICLE_SYSTEM_CORE.md.
+            core_text: Full system prefix text; None loads the prefix of the active contract.
             opencode_bin: Explicit path of the opencode binary, if any.
         """
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.opencode_bin = opencode_bin or resolve_opencode()
 
+        core_path = prefix_path()
         if core_text is not None:
             self.core_text = core_text
-        elif CORE_PATH.exists():
-            self.core_text = CORE_PATH.read_text(encoding="utf-8")
+        elif core_path.exists():
+            self.core_text = core_path.read_text(encoding="utf-8")
         else:
             self.core_text = (
                 "Bạn là chuyên viên phân tích tài chính cấp cao. "

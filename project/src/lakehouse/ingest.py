@@ -47,6 +47,12 @@ LAKEHOUSE_ARTICLE_SCHEMA = pa.schema(
         ("story_id", pa.string()),
         ("story_role", pa.string()),
         ("story_n_sources", pa.int32()),
+        # Impact and provenance columns (ADR-0028 D4, obt/3). Older partitions lack them;
+        # readers fill NULL. `x` is the JSON text of the validated impact list.
+        ("x", pa.string()),
+        ("contract_version", pa.string()),
+        ("rubric_version", pa.string()),
+        ("prompt_hash", pa.string()),
     ]
 )
 
@@ -55,6 +61,8 @@ PIT_COLUMNS = (
     "first_seen_at", "published_at_precision", "analyzed_at",
     "story_id", "story_role", "story_n_sources",
 )
+# Columns added by ADR-0028 D4, in schema order; always the last four.
+PROVENANCE_COLUMNS = ("x", "contract_version", "rubric_version", "prompt_hash")
 PUBLISHED_PRECISIONS = frozenset({"datetime", "date", "missing"})
 
 
@@ -192,6 +200,10 @@ def sanitize_article_record(
         "story_id": _opt_str(record.get("story_id")),
         "story_role": _opt_str(record.get("story_role")),
         "story_n_sources": _opt_int(record.get("story_n_sources")),
+        "x": _opt_json(record.get("x")),
+        "contract_version": _opt_str(record.get("contract_version")),
+        "rubric_version": _opt_str(record.get("rubric_version")),
+        "prompt_hash": _opt_str(record.get("prompt_hash")),
     }
 
 
@@ -206,6 +218,22 @@ def _opt_str(val: Any) -> str | None:
     """
     text = str(val).strip() if val is not None else ""
     return text or None
+
+
+def _opt_json(val: Any) -> str | None:
+    """Return a list as compact JSON text, a string unchanged, or None when absent.
+
+    Args:
+        val: A list (validated impact items), its JSON text, or None.
+
+    Returns:
+        JSON text or None. An empty list is kept as `[]`: the record was rated with no item.
+    """
+    if val is None:
+        return None
+    if isinstance(val, str):
+        return val.strip() or None
+    return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
 
 
 def _opt_int(val: Any) -> int | None:

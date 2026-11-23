@@ -482,6 +482,10 @@ def _build_obt_parquet(db: Path, day: date, out: Path) -> int:
             "intent_source": intent_source,
             "gold_status": "GOLD" if ag else ("L1_ONLY" if l1 else "RAW"),
             "raw_sha256": raw_sha or "",
+            "x": ag.get("x"),
+            "contract_version": ag.get("contract_version"),
+            "rubric_version": ag.get("rubric_version"),
+            "prompt_hash": ag.get("prompt_hash"),
         }
         records.append(rec)
 
