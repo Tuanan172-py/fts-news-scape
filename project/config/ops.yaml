@@ -94,6 +94,9 @@ alerts:
 telegram:
   poll_timeout_seconds: 25
 
+article:
+  contract: v2                   # v2 | v3 (ADR-0028); v3 thêm khoá x và dấu rubric/prompt, chỉ bật ở M3 khi người vận hành duyệt
+
 publish:                         # xuất bản một chiều lên SharePoint (ADR 0020); đích là NEWS_SCAPE_PUBLISH_DIR
   enabled: true                  # bật sau khi người vận hành xác nhận quyền ghi trên thư mục đích
   hour: 1                        # xuất bản ngày hôm qua sau giờ này

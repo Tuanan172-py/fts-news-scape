@@ -18,8 +18,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PROJECT_ROOT.parent
 
 PREFIX_DIR = PROJECT_ROOT / "assets" / "prefix"
-PREFIX_PATH = PREFIX_DIR / "ARTICLE_SYSTEM_CORE.md"
-PREFIX_META = PREFIX_DIR / "ARTICLE_SYSTEM_CORE.meta.json"
+
+# The one lookup from contract variant (`article.contract`, ADR-0028) to its prefix file stem,
+# contract version and rubric version. Runners and checks resolve paths through it.
+PREFIX_STEMS = {"v2": "ARTICLE_SYSTEM_CORE", "v3": "ARTICLE_SYSTEM_CORE_V3"}
+CONTRACT_VERSIONS = {"v2": "article-compact-v2", "v3": "article-compact-v3"}
+RUBRIC_VERSIONS: dict[str, str | None] = {"v2": None, "v3": "r3"}
+# Variant that the DSH preset persona mirrors byte for byte; it stays v2.
+PRESET_CONTRACT = "v2"
 
 PRESET_PATH = (REPO_ROOT / ".agents" / "dsh" / "presets" / "news-scape-conductor"
                / "agent.cordis.yml")
@@ -56,26 +62,105 @@ _LenientLoader.add_multi_constructor(
     None, lambda loader, suffix, node: None)
 
 
-def read_meta() -> dict:
-    """Read the metadata of the prefix currently on disk.
+def active_contract() -> str:
+    """Return the contract variant selected by `article.contract` in `config/ops.yaml`.
+
+    Returns:
+        `v2` or `v3`.
+    """
+    from src.ops.config import article_contract
+
+    return article_contract()
+
+
+def _variant(contract: str | None) -> str:
+    """Resolve an explicit variant, or the active one when None.
+
+    Args:
+        contract: `v2`, `v3` or None.
+
+    Returns:
+        The variant key.
+
+    Raises:
+        ValueError: If the variant is unknown.
+    """
+    variant = contract or active_contract()
+    if variant not in PREFIX_STEMS:
+        raise ValueError(f"unknown article contract {variant!r}")
+    return variant
+
+
+def prefix_path(contract: str | None = None) -> Path:
+    """Return the prefix file of a contract variant.
+
+    Args:
+        contract: `v2`, `v3`, or None for the active variant.
+
+    Returns:
+        Path of the `.md` prefix file.
+    """
+    return PREFIX_DIR / f"{PREFIX_STEMS[_variant(contract)]}.md"
+
+
+def meta_path(contract: str | None = None) -> Path:
+    """Return the metadata file of a contract variant's prefix.
+
+    Args:
+        contract: `v2`, `v3`, or None for the active variant.
+
+    Returns:
+        Path of the `.meta.json` file next to the prefix.
+    """
+    return PREFIX_DIR / f"{PREFIX_STEMS[_variant(contract)]}.meta.json"
+
+
+# The v2 prefix, which the DSH preset persona mirrors (see the invariant above).
+PREFIX_PATH = prefix_path(PRESET_CONTRACT)
+PREFIX_META = meta_path(PRESET_CONTRACT)
+
+
+def read_meta(contract: str | None = None) -> dict:
+    """Read the metadata of a prefix currently on disk.
+
+    Args:
+        contract: `v2`, `v3`, or None for the active variant.
 
     Returns:
         Metadata dict, or an empty dict if no prefix is generated or the file is corrupt.
     """
     try:
-        with open(PREFIX_META, encoding="utf-8") as f:
+        with open(meta_path(contract), encoding="utf-8") as f:
             return json.load(f) or {}
     except (OSError, json.JSONDecodeError):
         return {}
 
 
-def prefix_hash() -> str | None:
+def prefix_hash(contract: str | None = None) -> str | None:
     """Return the hash of the prefix in use.
 
+    Args:
+        contract: `v2`, `v3`, or None for the active variant.
+
     Returns:
-        Hash string, or None if no prefix is generated.
+        Hash string (16 hex), or None if no prefix is generated.
     """
-    return read_meta().get("hash")
+    return read_meta(contract).get("hash")
+
+
+def contract_stamps(contract: str | None = None) -> dict[str, str | None]:
+    """Return the provenance stamps of a contract variant (ADR-0028 D4).
+
+    Args:
+        contract: `v2`, `v3`, or None for the active variant.
+
+    Returns:
+        Dict with `contract_version`, `rubric_version` (None for v2) and `prompt_hash`.
+    """
+    variant = _variant(contract)
+    return {"contract_version": CONTRACT_VERSIONS[variant],
+            "rubric_version": RUBRIC_VERSIONS[variant],
+            "prompt_hash": prefix_hash(variant)}
 
 
 def prefix_variants() -> dict:

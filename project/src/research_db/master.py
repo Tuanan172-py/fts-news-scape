@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS articles (
   analysis_provider TEXT,
   analysis_model TEXT,
   analysis_at TEXT,
+  analysis_meta_json TEXT,
   entity_at TEXT,
   entity_source TEXT,
   inherited_from TEXT,
@@ -103,7 +104,8 @@ _ARTICLE_COLUMNS = (
     "article_id", "url", "title", "source_domain", "published_at", "fetched_at",
     "published_date", "summary", "key_points_json", "implication", "sentiment",
     "time_sensitivity", "citations_json", "symbols", "categories", "raw_sha256",
-    "analysis_provider", "analysis_model", "analysis_at", "entity_at", "entity_source",
+    "analysis_provider", "analysis_model", "analysis_at", "analysis_meta_json", "entity_at",
+    "entity_source",
     "inherited_from", "src_agent_output_id", "src_l1_output_id", "gate_version", "synced_at",
 )
 _UPSERT_SQL = (
@@ -192,6 +194,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     for col, spec in migrations:
         if col not in existing:
             conn.execute(f"ALTER TABLE article_entities ADD COLUMN {col} {spec}")
+    # Impact list and provenance stamps of the content record (ADR-0028 D4), nullable.
+    article_cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+    if "analysis_meta_json" not in article_cols:
+        conn.execute("ALTER TABLE articles ADD COLUMN analysis_meta_json TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_ae_entity_role "
         "ON article_entities(entity_id, role, provenance)"

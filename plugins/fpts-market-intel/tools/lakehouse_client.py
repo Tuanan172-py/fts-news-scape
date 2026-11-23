@@ -440,6 +440,7 @@ class NewsLakehouseClient:
         self,
         root: str | Path | None = None,
         themes_path: Path | None = None,
+        table: Any = None,
         *,
         include_mentions: bool = False,
         master_db: str | Path | None = "auto",
@@ -451,6 +452,9 @@ class NewsLakehouseClient:
         Args:
             root: Đường dẫn gốc Lakehouse (nếu None sẽ tự động dò tìm).
             themes_path: Tệp từ điển chủ đề tùy chọn.
+            table: Bảng bài viết đã đọc sẵn (pyarrow Table), do bộ đọc từng phân vùng của monorepo
+                cung cấp (#382). Khi có bảng, client không đọc glob Parquet, nên một phân vùng hỏng
+                không làm hỏng khởi tạo; ``root`` khi đó chỉ dùng cho ``status()``.
             include_mentions: Khi True, bao gồm cả thực thể `mentioned` và `CODE_ONLY`.
             master_db: Đường dẫn `news_research_master.db` để đọc gộp Intraday Delta (`'auto'` hoặc `None`).
             cutoff: Mốc point-in-time ICT `YYYY-MM-DDTHH:MM[:SS]`; chỉ giữ bài có `available_at` trước mốc.
@@ -464,8 +468,9 @@ class NewsLakehouseClient:
             raise RuntimeError(
                 "Chưa cài đặt thư viện 'duckdb'. Vui lòng chạy: pip install duckdb"
             )
+        self.table = table
         self._explicit_root = root is not None
-        self.root = resolve_lakehouse_root(root)
+        self.root = resolve_lakehouse_root(root) if (table is None or root is not None) else None
         self.include_mentions = bool(include_mentions)
         self.master_db_path = self._resolve_master_db(master_db)
         self.intraday_delta_rows = 0
@@ -488,7 +493,7 @@ class NewsLakehouseClient:
             cache: Có dùng cache cục bộ hay không.
         """
         key = path = None
-        if cache and os.environ.get("NEWS_LAKEHOUSE_DISABLE_CACHE") != "1":
+        if cache and self.root is not None and os.environ.get("NEWS_LAKEHOUSE_DISABLE_CACHE") != "1":
             parts = sorted(self.root.glob("parquet/articles/*/*/*.parquet"))
             key = lakehouse_pit.cache_key(self.root, parts, self.master_db_path, {
                 "cutoff": self.cutoff, "calendar": self.calendar["sha"]})
@@ -675,10 +680,14 @@ class NewsLakehouseClient:
 
     def _build_views(self) -> None:
         """Dựng view `raw_articles`, `articles`, `article_entities_all` và `article_entities`."""
-        self.con.execute(
-            f"CREATE OR REPLACE VIEW parquet_articles AS "
-            f"SELECT * FROM read_parquet('{self.parquet_glob}', union_by_name = true)"
-        )
+        if self.table is not None:
+            self.con.register("parquet_articles_input", self.table)
+            self.con.execute("CREATE OR REPLACE VIEW parquet_articles AS SELECT * FROM parquet_articles_input")
+        else:
+            self.con.execute(
+                f"CREATE OR REPLACE VIEW parquet_articles AS "
+                f"SELECT * FROM read_parquet('{self.parquet_glob}', union_by_name = true)"
+            )
         present_pq = {r[0] for r in self.con.execute("DESCRIBE parquet_articles").fetchall()}
         pq_cols = [
             name if name in present_pq else f"CAST(NULL AS {typ}) AS {name}"
@@ -711,7 +720,6 @@ class NewsLakehouseClient:
             """)
         else:
             self.con.execute("CREATE OR REPLACE VIEW raw_articles AS SELECT * FROM parquet_articles")
-
         present = {r[0] for r in self.con.execute("DESCRIBE raw_articles").fetchall()}
         cat_expr = "CAST(categories AS VARCHAR)" if "categories" in present else "CAST(NULL AS VARCHAR)"
         cols = []
@@ -1006,6 +1014,8 @@ class NewsLakehouseClient:
         Returns:
             Từ điển thông tin độ tươi, số lượng phân vùng, bản ghi và khoảng ngày có dữ liệu.
         """
+        if self.root is None:
+            return {"status": "error", "message": "Client dựng từ bảng truyền vào, không có thư mục Lakehouse", "root": None}
         manifest_file = self.root / "_manifest" / "latest.json"
         if not manifest_file.exists():
             return {

@@ -21,6 +21,7 @@ from src.agent.article_contract import (
     result_meta,
     validate_response,
 )
+from src.agent.prefix import prefix_path
 from src.core import paths
 from src.core.staging import safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -28,7 +29,6 @@ from src.core.stdio import force_utf8_stdio
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
 OPENROUTER_ENV = PROJECT_ROOT.parent / "openrouter" / ".env"
 DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
 FALLBACK_MODEL = "nvidia/nemotron-3.5-lightning:free"
@@ -107,8 +107,9 @@ class OpenRouterRunner:
         self.timeout_seconds = timeout_seconds
         self.max_tokens = max_tokens
 
-        if CORE_PATH.exists():
-            self.core_text = CORE_PATH.read_text(encoding="utf-8")
+        core_path = prefix_path()
+        if core_path.exists():
+            self.core_text = core_path.read_text(encoding="utf-8")
         else:
             self.core_text = (
                 "Bạn là chuyên viên phân tích tài chính cấp cao. "

@@ -19,7 +19,7 @@ from src.agent.article_contract import (  # noqa: F401
     result_meta,
     validate_response,
 )
-from src.agent.prefix import prefix_hash
+from src.agent.prefix import contract_stamps, prefix_hash, prefix_path
 from src.core import paths
 from src.core.staging import safe_atomic_write, safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -27,7 +27,6 @@ from src.core.stdio import force_utf8_stdio
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
 DEFAULT_MODEL = "gemini-3.8-flash-low"
 DEFAULT_TIMEOUT_SECONDS = 600
 
@@ -320,14 +319,15 @@ class AgyRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         if core_text is None:
-            if not CORE_PATH.exists():
+            core_path = prefix_path()
+            if not core_path.exists():
                 return AgyExecutionResult(
                     ok=False,
                     batch_id=batch_id,
                     status="FATAL",
-                    error_message=f"Không tìm thấy tệp tiền tố quy chuẩn: {CORE_PATH}",
+                    error_message=f"Không tìm thấy tệp tiền tố quy chuẩn: {core_path}",
                 )
-            core_text = CORE_PATH.read_text(encoding="utf-8")
+            core_text = core_path.read_text(encoding="utf-8")
 
         # Read the input work package.
         try:
@@ -582,6 +582,7 @@ class AgyRunner:
             "model_used": self.model,
             "sampling": {"temperature": "unsupported", "seed": "unsupported"},
             "prefix_hash": prefix_hash(),
+            **contract_stamps(),
             "items_total": len(packet_items),
             "items_valid": len(valid_recs),
             "status": status,
