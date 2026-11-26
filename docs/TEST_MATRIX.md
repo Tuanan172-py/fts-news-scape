@@ -46,6 +46,7 @@ A tier is `1` (passed, evidence recorded), `0` (not passed/not run), or `—` (N
 | [US-013](stories/US-013-radar-false-404-and-bronze-guard-rail.md) | Bronze Ingestion Pipeline | `implemented` | 1 | — | — | — | 403/403 passed · guard rail chứng minh RED/GREEN thật trên znews.yaml · radar cảnh báo 404 giả theo domain |
 | [US-014](stories/US-014-context-budget-counts-orchestrator-reads-only.md) | Harness policy | `implemented` | 1 | — | — | — | CONTEXT_RULES §1 + TRACE_SPEC §3 · backlog #6 resolved · trace #46-48 đạt score_context 1.0 |
 | [US-015](stories/US-015-production-audit-cli-blind-spot-and-schema-regression.md) | Bronze Ingestion Pipeline | `implemented` | 1 | 1 | 1 | **1** | 413/413 passed · 5 lỗi sống phát hiện bằng chạy thật · **Platform proof đầu tiên**: morninger `capture/10min` + auto-drain `fetched=14 deleted_at_source=1` |
+| [US-058](stories/US-058-article-compact-v3-code-behind-a-flag-and.md) | Article Lane v3 / Sync M1 (`PLN-20261123-1510`) | `implemented` | 1 | 1 | — | 1 | 109 targeted passed (`NEWS_SCAPE_PRODUCTION_HOST=""`); 1,239 full-suite passed pre-R2; `replay_p5.json` 2,343 rows byte-identical flag off; R2 passed (`e3c63db`); P7 cost report N=484 (19 waves, 23 batches); commits `803a861`..`cc3604c` |
 
 > Rule reminder: Stories reach `implemented` ONLY after validation commands run and results are recorded. Never hand-flip.
 
