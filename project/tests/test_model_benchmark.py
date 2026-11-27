@@ -181,3 +181,61 @@ def test_cli_inspect_and_help_via_subprocess():
     assert r_ins.returncode == 0
     assert "gemini-4-hydrogen-low" in r_ins.stdout
     assert "repair2=gemini-4-hydrogen-medium" in r_ins.stdout
+
+
+def test_run_arm_separates_unreturned_ids_from_domain_errors(tmp_path):
+    """Verify domain validation rejections are not double-counted as truncated missing_ids."""
+    sample = [
+        {
+            "article_id": f"art-{idx}",
+            "domain": "cafef.vn",
+            "published_at": "2026-11-27T08:00:00",
+            "title": f"Tin tức thị trường số {idx + 1}",
+            "paragraphs": [
+                "Nội dung đoạn thứ nhất đủ dài để trích dẫn hợp lệ.",
+                "Nội dung đoạn thứ hai đủ dài để trích dẫn hợp lệ.",
+            ],
+        }
+        for idx in range(4)
+    ]
+
+    class OneDomainErrRunner:
+        def __init__(self, *, model, profile_root, work_root):
+            self.model = model
+
+        def run_batch(self, batch_id, task_path, out_dir):
+            data = json.loads(task_path.read_text(encoding="utf-8"))
+            recs = [
+                {
+                    "i": item["i"],
+                    "e": [],
+                    "s": "Tóm tắt.",
+                    "k": ["Ý 1", "Ý 2"],
+                    "im": "Hàm ý đủ bốn mươi ký tự hợp lệ cho kiểm thử đơn vị.",
+                    "sn": "neu",
+                    "ts": "week",
+                    "c": [0, 1],
+                }
+                for item in data["a"][1:]
+            ]
+            (out_dir / f"{batch_id}.meta.json").write_text(
+                json.dumps({"domain_errors": ["i=0: missing:c"]}),
+                encoding="utf-8",
+            )
+            return AgyExecutionResult(
+                ok=False,
+                batch_id=batch_id,
+                status="PARTIAL",
+                records=recs,
+                usage={"input_tokens": 1000, "output_tokens": 400, "total_tokens": 1400},
+                latency_seconds=3.0,
+            )
+
+    summary, _recs = mb.run_arm(
+        "gemini-4-hydrogen-low", 4, sample, tmp_path / "bench", runner_factory=OneDomainErrRunner
+    )
+    assert summary["items_valid"] == 3
+    assert summary["domain_errors"] == 1
+    assert summary["missing_ids"] == 0
+    assert summary["missing_rate"] == 0.0
+

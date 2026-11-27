@@ -483,9 +483,10 @@ def run_arm(
             }
         )
 
-    missing_ids = max(0, tot_items - tot_valid)
+    # Separate unreturned (truncated/dropped) items from returned records that failed validation.
+    unreturned_ids = max(0, tot_items - tot_valid - tot_domain_errs)
     valid_rate = (tot_valid / tot_items) if tot_items else 0.0
-    missing_rate = (missing_ids / tot_items) if tot_items else 1.0
+    missing_rate = (unreturned_ids / tot_items) if tot_items else 1.0
     domain_err_rate = (tot_domain_errs / tot_items) if tot_items else 0.0
     tok_per_valid = round(tot_tok / tot_valid, 1) if tot_valid else 0.0
     lat_per_art = round(tot_lat / tot_items, 2) if tot_items else 0.0
@@ -524,7 +525,7 @@ def run_arm(
         "batches_failed": b_fail,
         "items_total": tot_items,
         "items_valid": tot_valid,
-        "missing_ids": missing_ids,
+        "missing_ids": unreturned_ids,
         "valid_rate": round(valid_rate, 4),
         "missing_rate": round(missing_rate, 4),
         "domain_errors": tot_domain_errs,
