@@ -313,8 +313,17 @@ class WaveSteps:
             excl_path.parent.mkdir(parents=True, exist_ok=True)
             excl_path.write_text("\n".join(sorted(exclude)), encoding="utf-8")
             limit = min(int(w["limit"]), load_order(self.paths.standing_order).max_limit)
+            batch_val = int(w["batch"])
+            if spec.provider == "agy":
+                from src.agent.model_policy import active_profile, resolve_model
+
+                if active_profile() != "legacy":
+                    contract = str((self.cfg.get("article") or {}).get("contract") or "v2")
+                    rm_prep = resolve_model("article_processor", runner="agy", contract=contract)
+                    if rm_prep.batch_size is not None:
+                        batch_val = rm_prep.batch_size
             res = self._run(spec, "prepare", "--wave", spec.wave_id, "--runner", spec.provider,
-                            "--limit", str(limit), "--batch", str(w["batch"]),
+                            "--limit", str(limit), "--batch", str(batch_val),
                             "--date", spec.target_date, "--exclude-file", str(excl_path),
                             parent=parent)
             m = self.manifest(spec.wave_id)
@@ -374,6 +383,17 @@ class WaveSteps:
         args = ["--wave", spec.wave_id, "--runner", spec.provider,
                 "--concurrency", str(w["concurrency"]),
                 "--repair" if mode == "repair" else "--analyze"]
+        if spec.provider == "agy":
+            from src.agent.model_policy import active_profile, resolve_model
+
+            if active_profile() != "legacy":
+                contract = str((self.cfg.get("article") or {}).get("contract") or "v2")
+                rep_round = round_no if mode == "repair" else 0
+                rm = resolve_model("article_processor", runner="agy",
+                                   repair_round=rep_round, contract=contract)
+                args.extend(["--model", rm.model])
+                if mode == "repair":
+                    args.extend(["--repair-round", str(max(1, round_no))])
         step = "analyze" if mode == "analyze" else f"repair{round_no}"
         tr = self._tracer(spec)
         sid = tr.begin(step, "step", "article-processor", span_id=self._step_id(spec, step),

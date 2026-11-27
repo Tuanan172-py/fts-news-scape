@@ -516,7 +516,16 @@ def cmd_repair(args: argparse.Namespace) -> int:
         print("-" * 84)
         if runner_type == "agy":
             from src.agent.agy_runner import AgyRunner
-            runner = AgyRunner()
+            from src.agent.model_policy import resolve_model
+
+            resolved = resolve_model(
+                "article_processor",
+                runner="agy",
+                repair_round=max(1, int(getattr(args, "repair_round", 1) or 1)),
+                profile=getattr(args, "model_profile", None),
+                explicit_model=getattr(args, "model", None),
+            )
+            runner = AgyRunner(model=resolved.model)
         elif runner_type == "opencode":
             from src.agent.opencode_runner import OpencodeRunner
             runner = OpencodeRunner()
@@ -690,8 +699,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         title = "OPENROUTER RUNNER (stealth/space-bunny-alpha)"
     elif runner_type == "agy":
         from src.agent.agy_runner import AgyRunner
-        runner = AgyRunner()
-        title = "AGY RUNNER (gemini-3.8-flash-low)"
+        from src.agent.model_policy import resolve_model
+
+        resolved = resolve_model(
+            "article_processor",
+            runner="agy",
+            repair_round=0,
+            profile=getattr(args, "model_profile", None),
+            explicit_model=getattr(args, "model", None),
+        )
+        runner = AgyRunner(model=resolved.model)
+        title = f"AGY RUNNER ({resolved.model})"
     elif runner_type == "opencode":
         from src.agent.opencode_runner import OpencodeRunner
         runner = OpencodeRunner()
@@ -1087,8 +1105,14 @@ def main(argv=None) -> int:
     ap.add_argument("--min-coverage", type=float, default=MIN_COVERAGE,
                     help="Tỷ lệ bài tối thiểu của đợt phải vào DB ở mỗi lớp")
     ap.add_argument("--runner", choices=["dsh", "agy", "openrouter", "opencode"], default="dsh",
-                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 3.8 Flash Low), "
+                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini qua models.yaml), "
                          "'openrouter' (stealth/space-bunny-alpha), hoặc 'opencode' (opencode/deepseek-v4.1-flash-free)")
+    ap.add_argument("--model", default=None,
+                    help="Ghi đè mã mô hình cho --runner agy (kiểm tra bất biến trong config/models.yaml)")
+    ap.add_argument("--model-profile", choices=["legacy", "canary", "nextgen"], default=None,
+                    help="Hồ sơ định tuyến mô hình trong config/models.yaml")
+    ap.add_argument("--repair-round", type=int, default=1,
+                    help="Số vòng sửa lỗi (1, 2) để áp dụng leo thang mô hình theo config/models.yaml")
     ap.add_argument("--exclude-file",
                     help="Tệp định danh bài không được đóng gói (ops_daemon giữ chỗ)")
     ap.add_argument("--analyze", action="store_true",

@@ -1,0 +1,474 @@
+# models.yaml — Next-generation Gemini model selection, routing and rollout policy.
+#
+# Dedicated SSOT kept separate from config/ops.yaml so this branch stays conflict-free
+# while dev/us038, m1/us058-v3 and fpa-toolkit complete the M1/M2/M3 sync.
+#
+# Default `rollout_mode: legacy` keeps existing production behaviour byte-identical
+# (`gemini-3.8-flash-low`, batch 50) until Spike 0 passes and the operator flips the mode.
+
+version: 1
+updated: "2026-11-27"
+
+# Active rollout mode: legacy | canary | nextgen
+# Override at runtime with env NEWS_SCAPE_MODEL_PROFILE or CLI --model-profile.
+rollout_mode: legacy
+
+# Zero-tool single-turn roles that MUST reject multi-phase Orchestrator models.
+zero_tool_roles:
+  - article_processor_v2
+  - article_processor_v3
+  - ops_sentinel
+
+# Known Gemini and cross-family model catalog for validation, deprecation alerts and cost math.
+catalog:
+  gemini-3.8-flash-low:
+    family: gemini-3.8
+    runner: agy
+    effort: low
+    status: legacy
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    price_cliff_date: "2027-01-01"
+    pricing_usd_per_1m:
+      input: 0.75
+      cached_input: 0.075
+      output: 3.75
+    pricing_post_cliff_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Legacy production baseline; promo pricing ends 2026-12-31, prone to premature stop on 41-50 batches."
+
+  gemini-3.8-flash-medium:
+    family: gemini-3.8
+    runner: agy
+    effort: medium
+    status: legacy
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    price_cliff_date: "2027-01-01"
+    pricing_usd_per_1m:
+      input: 0.75
+      cached_input: 0.075
+      output: 3.75
+    pricing_post_cliff_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Superseded by gemini-4-hydrogen at equal post-2027 unit price."
+
+  gemini-3.8-flash-high:
+    family: gemini-3.8
+    runner: agy
+    effort: high
+    status: legacy
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    price_cliff_date: "2027-01-01"
+    pricing_usd_per_1m:
+      input: 0.75
+      cached_input: 0.075
+      output: 3.75
+    pricing_post_cliff_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Superseded by gemini-4-hydrogen."
+
+  gemini-4-hydrogen-low:
+    family: gemini-4
+    runner: agy
+    effort: low
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Primary next-gen high-volume workhorse for article-processor v2/v3 with 95% implicit cache."
+
+  gemini-4-hydrogen-medium:
+    family: gemini-4
+    runner: agy
+    effort: medium
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Repair round-2 escalation, ops-sentinel diagnosis and daily-brief synthesis."
+
+  gemini-4-hydrogen-high:
+    family: gemini-4
+    runner: agy
+    effort: high
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "High-risk entity curation, standard market-intel analyst skills and blind code review."
+
+  gemini-4-hydrogen-xhigh:
+    family: gemini-4
+    runner: agy
+    effort: xhigh
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 1.50
+      cached_input: 0.075
+      output: 7.50
+    notes: "Maximum thinking depth on Hydrogen for edge-case audits."
+
+  gemini-4-neon-low:
+    family: gemini-4
+    runner: agy
+    effort: low
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 3.00
+      cached_input: 0.15
+      output: 15.00
+    notes: "Fast near-frontier fallback for complex ops-sentinel incidents."
+
+  gemini-4-neon-medium:
+    family: gemini-4
+    runner: agy
+    effort: medium
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 3.00
+      cached_input: 0.15
+      output: 15.00
+    notes: "Deep market-intel analyst skills and Tier 3 catalog conflict resolution."
+
+  gemini-4-neon-high:
+    family: gemini-4
+    runner: agy
+    effort: high
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 3.00
+      cached_input: 0.15
+      output: 15.00
+    notes: "Gemini-only adversarial QA, rubric scoring and harness governance auditing."
+
+  gemini-4-neon-xhigh:
+    family: gemini-4
+    runner: agy
+    effort: xhigh
+    status: active
+    zero_tool_safe: true
+    implicit_cache_min_tokens: 4096
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 3.00
+      cached_input: 0.15
+      output: 15.00
+    notes: "Heavy multi-quarter macro synthesis and deep research."
+
+  gemini-4-argon-low:
+    family: gemini-4
+    runner: agy
+    effort: low
+    status: dominated
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 2.00
+      cached_input: 0.10
+      output: 10.00
+    notes: "Dominated by gemini-4-hydrogen (faster, cheaper, higher intelligence index)."
+
+  gemini-4-argon-medium:
+    family: gemini-4
+    runner: agy
+    effort: medium
+    status: dominated
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 2.00
+      cached_input: 0.10
+      output: 10.00
+    notes: "Dominated by gemini-4-hydrogen and gemini-4-neon."
+
+  gemini-4-argon-high:
+    family: gemini-4
+    runner: agy
+    effort: high
+    status: dominated
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 65536
+    pricing_usd_per_1m:
+      input: 2.00
+      cached_input: 0.10
+      output: 10.00
+    notes: "Dominated by gemini-4-hydrogen and gemini-4-neon."
+
+  gemini-4-carbon-low:
+    family: gemini-4
+    runner: agy
+    effort: low
+    status: specialist_only
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 2.00
+      cached_input: 0.10
+      output: 10.00
+    notes: "High latency (~55 tps); unsuitable for bulk article pipeline."
+
+  gemini-4-carbon-medium:
+    family: gemini-4
+    runner: agy
+    effort: medium
+    status: specialist_only
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 2.00
+      cached_input: 0.10
+      output: 10.00
+    notes: "Reserved for rare deep architecture or security audits."
+
+  gemini-4-carbon-high:
+    family: gemini-4
+    runner: agy
+    effort: high
+    status: specialist_only
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 4.00
+      cached_input: 0.20
+      output: 20.00
+    notes: "Reserved for rare deep architecture or security audits."
+
+  gemini-3.5-flash-lite:
+    family: gemini-3.5
+    runner: gemini_api
+    effort: low
+    status: api_only
+    zero_tool_safe: true
+    context_tokens: 1048576
+    max_output_tokens: 64000
+    pricing_usd_per_1m:
+      input: 0.30
+      cached_input: 0.03
+      output: 2.50
+    notes: "Direct Gemini API / Batch API candidate for low-cost v2 backlog; unavailable in agy CLI."
+
+  gemini-pro-orchestrator:
+    family: gemini-4-orchestrator
+    runner: agy
+    effort: auto
+    status: banned_zero_tool
+    zero_tool_safe: false
+    notes: "Two-phase Planner+Executor model; violates turns_per_batch=1 zero-tool invariant."
+
+  gemini-pro-orchestrator-argon:
+    family: gemini-4-orchestrator
+    runner: agy
+    effort: auto
+    status: banned_zero_tool
+    zero_tool_safe: false
+    notes: "Two-phase Planner+Executor model; violates turns_per_batch=1 zero-tool invariant."
+
+  gemini-pro-orchestrator-neon:
+    family: gemini-4-orchestrator
+    runner: agy
+    effort: auto
+    status: banned_zero_tool
+    zero_tool_safe: false
+    notes: "Two-phase Planner+Executor model; violates turns_per_batch=1 zero-tool invariant."
+
+  claude-sonnet-5-5-medium:
+    family: claude-5.5
+    runner: agy
+    effort: medium
+    status: qa_cross_family_only
+    zero_tool_safe: true
+    notes: "Separate agy quota pool; permitted only for offline cross-family QA judging, never Article Lane production (ADR-0026.D3)."
+
+# Tiered routing profiles across the 3 adoption stages.
+profiles:
+  legacy:
+    description: "Production baseline unchanged (gemini-3.8-flash-low, batch 50)."
+    roles:
+      article_processor_v2:
+        model: gemini-3.8-flash-low
+        batch_size: 50
+        repair_models:
+          1: gemini-3.8-flash-low
+          2: gemini-3.8-flash-low
+        fallbacks: []
+      article_processor_v3:
+        model: gemini-3.8-flash-low
+        batch_size: 50
+        repair_models:
+          1: gemini-3.8-flash-low
+          2: gemini-3.8-flash-low
+        fallbacks: []
+      ops_sentinel:
+        model: gemini-3.8-flash-low
+        fallbacks: []
+      entity_curator:
+        model: gemini-3.8-flash-low
+        batch_size: 10
+        fallbacks: []
+      daily_brief_synthesizer:
+        model: gemini-3.8-flash-low
+        batch_size: 1
+        fallbacks: []
+      market_intel_standard:
+        model: gemini-4-hydrogen-high
+        fallbacks: [gemini-3.8-flash-high]
+      market_intel_deep:
+        model: gemini-4-neon-medium
+        fallbacks: [gemini-4-hydrogen-high]
+      adversarial_verifier:
+        model: gemini-4-hydrogen-high
+        batch_size: 8
+        fallbacks: [gemini-4-neon-high]
+      harness_auditor:
+        model: gemini-4-hydrogen-high
+        batch_size: 1
+        fallbacks: [gemini-4-neon-high]
+
+  canary:
+    description: "Low-risk rollout: batch 25 on article lane, Hydrogen on ops-sentinel and round-2 repair."
+    roles:
+      article_processor_v2:
+        model: gemini-3.8-flash-low
+        batch_size: 25
+        repair_models:
+          1: gemini-4-hydrogen-low
+          2: gemini-4-hydrogen-medium
+        fallbacks: [gemini-3.8-flash-low]
+      article_processor_v3:
+        model: gemini-4-hydrogen-low
+        batch_size: 25
+        repair_models:
+          1: gemini-4-hydrogen-low
+          2: gemini-4-hydrogen-medium
+        fallbacks: [gemini-3.8-flash-low]
+      ops_sentinel:
+        model: gemini-4-hydrogen-medium
+        fallbacks: [gemini-3.8-flash-low]
+      entity_curator:
+        model: gemini-4-hydrogen-high
+        batch_size: 10
+        fallbacks: [gemini-4-neon-medium]
+      daily_brief_synthesizer:
+        model: gemini-4-hydrogen-medium
+        batch_size: 1
+        fallbacks: [gemini-4-neon-medium]
+      market_intel_standard:
+        model: gemini-4-hydrogen-high
+        fallbacks: [gemini-4-neon-medium]
+      market_intel_deep:
+        model: gemini-4-neon-medium
+        fallbacks: [gemini-4-neon-high]
+      adversarial_verifier:
+        model: gemini-4-neon-high
+        batch_size: 8
+        cross_family_preferred: claude-sonnet-5-5-medium
+        fallbacks: [gemini-4-hydrogen-high]
+      harness_auditor:
+        model: gemini-4-neon-high
+        batch_size: 1
+        fallbacks: [gemini-4-hydrogen-high]
+
+  nextgen:
+    description: "Full Gemini 4 tiered routing after Spike 0, gold-set conformance and ADR approval."
+    roles:
+      article_processor_v2:
+        model: gemini-4-hydrogen-low
+        batch_size: 25
+        repair_models:
+          1: gemini-4-hydrogen-low
+          2: gemini-4-hydrogen-medium
+        fallbacks: [gemini-3.8-flash-low]
+      article_processor_v3:
+        model: gemini-4-hydrogen-low
+        batch_size: 25
+        repair_models:
+          1: gemini-4-hydrogen-medium
+          2: gemini-4-hydrogen-medium
+        fallbacks: [gemini-3.8-flash-low]
+      ops_sentinel:
+        model: gemini-4-hydrogen-medium
+        fallbacks: [gemini-4-neon-low, gemini-3.8-flash-low]
+      entity_curator:
+        model: gemini-4-hydrogen-high
+        batch_size: 10
+        fallbacks: [gemini-4-neon-medium]
+      daily_brief_synthesizer:
+        model: gemini-4-hydrogen-medium
+        batch_size: 1
+        fallbacks: [gemini-4-neon-medium]
+      market_intel_standard:
+        model: gemini-4-hydrogen-high
+        fallbacks: [gemini-4-neon-medium]
+      market_intel_deep:
+        model: gemini-4-neon-medium
+        fallbacks: [gemini-4-neon-high]
+      adversarial_verifier:
+        model: gemini-4-neon-high
+        batch_size: 8
+        cross_family_preferred: claude-sonnet-5-5-medium
+        fallbacks: [gemini-4-hydrogen-high]
+      harness_auditor:
+        model: gemini-4-neon-high
+        batch_size: 1
+        fallbacks: [gemini-4-hydrogen-high]
+
+# Quantitative promotion and rollback gates (ADR-0017 D7 + Spike 0 criteria).
+promotion_gates:
+  min_first_pass_valid_rate: 0.90
+  max_missing_ids_rate: 0.02
+  max_domain_error_rate: 0.05
+  max_tokens_per_valid_ratio: 1.35
+  max_latency_ratio: 1.50
+  conformance_margin: 0.05
+  min_clean_canary_waves: 5
+  rollback_consecutive_failures: 2
+  rollback_min_dod_pass_rate: 0.90

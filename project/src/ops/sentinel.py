@@ -134,12 +134,13 @@ def parse_diagnosis(text: str, wave_id: str | None) -> Diagnosis:
                      rationale=str(obj.get("ly_do") or ""), raw=(text or "")[:2000])
 
 
-def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
+def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S, model: str | None = None) -> str:
     """Call agy once with the `ops-sentinel` agent in an isolated profile without tools.
 
     Args:
         prompt: Operations context.
         timeout_s: Time limit.
+        model: Optional explicit model override; resolved from `config/models.yaml` when None.
 
     Returns:
         Response text of the model.
@@ -147,7 +148,10 @@ def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
     Raises:
         RuntimeError: If agy fails, times out or returns an empty response.
     """
-    from src.agent.agy_runner import DEFAULT_MODEL, build_sandbox_profile, resolve_agy
+    from src.agent.agy_runner import build_sandbox_profile, resolve_agy
+    from src.agent.model_policy import resolve_model
+
+    chosen_model = resolve_model("ops_sentinel", runner="agy", explicit_model=model).model
 
     local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
     profile = local / "news-scape" / "agy_profiles" / "ops-sentinel"
@@ -159,7 +163,7 @@ def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
     env = os.environ.copy()
     env.update({"USERPROFILE": str(profile), "HOME": str(profile), "PYTHONUTF8": "1",
                 "ANTIGRAVITY_APP_DATA_DIR": str(profile / ".gemini" / "antigravity-cli")})
-    cmd = [resolve_agy(), "-p=", "--agent", "ops-sentinel", "--model", DEFAULT_MODEL,
+    cmd = [resolve_agy(), "-p=", "--agent", "ops-sentinel", "--model", chosen_model,
            "--input-format", "stream-json", "--output-format", "stream-json",
            f"--print-timeout={timeout_s}s", "--disable-slash-commands"]
     payload = json.dumps({"event": "user", "message": {"content": prompt}},
