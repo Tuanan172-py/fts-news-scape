@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -35,11 +36,13 @@ def main(argv: list[str]) -> int:
                     help="một hoặc nhiều output.json, hoặc thư mục chứa outputs")
     ap.add_argument("--task-dir", default="data/agent_tasks", help="Thư mục task packets (mặc định: data/agent_tasks)")
     ap.add_argument("--no-archive", action="store_true", help="Không tự động archive task packet khi DoD pass")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="Cho phép bản ghi lẻ trượt DoD khi đã ghi nhận dod_pass=0 vào DB")
     args = ap.parse_args(argv)
 
     db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
     runner = AgentRunner(ArticleStore(db_path=db_path), task_dir=args.task_dir)
-    done = failed = 0
+    done = failed = file_errors = 0
     done_aids: list[str] = []
     from src.agent.batch_handoff import unpack_batch_output
 
@@ -71,6 +74,7 @@ def main(argv: list[str]) -> int:
                 print(f"SKIP   {path}: tệp rỗng sau khi dồn hàng sang lô mới")
                 continue
             failed += 1
+            file_errors += 1
             print(f"FAILED {path}: không đọc được agent-output (thiếu article_id)")
             continue
         for item in unpacked_items:
@@ -82,8 +86,11 @@ def main(argv: list[str]) -> int:
         print(f"📦 archived: {archived_cnt}/{len(done_aids)} task packets → {args.task_dir}/archive/")
 
     print(f"\ningested: done={done} failed={failed}")
-    # Bản ghi bị DoD loại hoặc tệp không đọc được là lỗi nạp: trả mã khác 0 để
-    # `article_run.py --finish` dừng đợt thay vì báo hoàn tất.
+    allow_partial = bool(args.allow_partial or os.environ.get("OPS_ALLOW_PARTIAL_INGEST") == "1")
+    if file_errors > 0:
+        return 1
+    if allow_partial and done > 0:
+        return 0
     return 1 if failed else 0
 
 

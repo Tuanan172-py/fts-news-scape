@@ -79,6 +79,56 @@ _CATEGORY_TYPES = {
 }
 _INDUSTRY_TYPES = ("INDUSTRY_GICS1", "INDUSTRY_GICS2", "INDUSTRY_GICS3")
 
+_LEGAL_PREFIXES = (
+    r"Tổng\s+Công\s+ty\s+Cổ\s+phần",
+    r"Tổng\s+CTCP",
+    r"Tổng\s+Công\s+ty",
+    r"Ngân\s+hàng\s+Thương\s+mại\s+Cổ\s+phần",
+    r"Ngân\s+hàng\s+TMCP",
+    r"Công\s+ty\s+Cổ\s+phần\s+Tập\s+đoàn",
+    r"CTCP\s+Tập\s+đoàn",
+    r"Công\s+ty\s+Cổ\s+phần\s+Chứng\s+khoán",
+    r"CTCP\s+Chứng\s+khoán",
+    r"Công\s+ty\s+Chứng\s+khoán",
+    r"CTCK",
+    r"Công\s+ty\s+Cổ\s+phần",
+    r"CTCP",
+    r"Công\s+ty\s+TNHH\s+MTV",
+    r"Công\s+ty\s+TNHH\s+Một\s+Thành\s+Viên",
+    r"Công\s+ty\s+TNHH",
+    r"Tập\s+đoàn",
+    r"Chứng\s+chỉ\s+Quỹ\s+ETF",
+    r"Chứng\s+chỉ\s+Quỹ",
+    r"Quỹ\s+Đầu\s+tư",
+    r"Quỹ\s+ETF",
+)
+_LEGAL_PREFIX_RE = re.compile(r"^(?:%s)\b[\s:.\-–]*" % "|".join(_LEGAL_PREFIXES), re.IGNORECASE)
+_LEGAL_SUFFIX_RE = re.compile(r"[\s]*[-–]\s*(?:CTCP|Công\s+ty\s+Cổ\s+phần)\s*$", re.IGNORECASE)
+_PAREN_STRIP_RE = re.compile(r"\(([^)]+)\)")
+
+
+def strip_legal_affixes(name: str) -> str:
+    """Cắt bỏ tiền tố, hậu tố pháp lý và cụm ngoặc đơn để lấy lõi tên thương hiệu.
+
+    Args:
+        name: Chuỗi tên doanh nghiệp nguyên bản.
+
+    Returns:
+        Chuỗi lõi thương hiệu đã chuẩn hóa khoảng trắng.
+    """
+    raw = _WS_RE.sub(" ", str(name or "").strip())
+    if not raw:
+        return ""
+    s = _WS_RE.sub(" ", _PAREN_STRIP_RE.sub("", raw)).strip()
+    for _ in range(3):
+        nxt = _LEGAL_PREFIX_RE.sub("", s).strip()
+        if nxt == s:
+            break
+        s = nxt
+    s = _LEGAL_SUFFIX_RE.sub("", s).strip()
+    s = re.sub(r"[\s\-–]+$", "", s).strip()
+    return s or raw
+
 
 
 def _fold(s: str) -> str:
@@ -392,6 +442,8 @@ class EntityRegistry:
         if not phrases:
             return False
         stripped = folded
+        if eid == "MACRO_GEO:MY" and "chinh phu my" in stripped:
+            stripped = re.sub(r"\bchinh\s+phu\s+my\b", " my ", stripped)
         for ph in phrases:
             if key in ph:
                 # PHAI dung ranh gioi tu: str.replace tran lan khien cum 'nuoc ta' an trung
@@ -458,6 +510,72 @@ class EntityRegistry:
                 # Nếu từ tiếp theo viết hoa mà không phải từ trong quan hệ ngoại giao / kinh tế
                 if next_w.lower() in {"rose", "pham", "nguyen", "tran", "le"} or (next_w[0].isupper() and next_w.lower() in {"hoang", "mai", "lan"}):
                     return True
+        return False
+
+    def is_blocked_surface(self, eid: str, surface: str, context_text: str = "") -> bool:
+        """Kiểm tra bề mặt thực thể có bị chặn bởi quy tắc từ đơn, ngữ cảnh hoặc hình thái học.
+
+        Khi bề mặt xuất hiện nhiều lần trong ngữ cảnh, chỉ chặn nếu toàn bộ các vị trí
+        xuất hiện đều vi phạm rào cản hình thái học hoặc ngữ cảnh.
+
+        Args:
+            eid: Mã định danh thực thể ứng viên.
+            surface: Chuỗi bề mặt thực thể cần kiểm tra.
+            context_text: Văn bản ngữ cảnh chứa chuỗi bề mặt (tiêu đề hoặc đoạn văn).
+
+        Returns:
+            True nếu thực thể bị chặn trong ngữ cảnh đã cho, ngược lại False.
+        """
+        surface_clean = (surface or "").strip()
+        if not surface_clean:
+            return True
+        key = _fold(surface_clean)
+        if not key:
+            return True
+        if eid in self._drop_bare_alias and " " not in key:
+            return True
+
+        raw_ctx = (context_text or "").strip() or surface_clean
+        folded_ctx = _fold(raw_ctx)
+        if self._blocked_by_context(eid, key, folded_ctx):
+            return True
+
+        if eid == "TICKER:PGD" and key == "pgd":
+            spans = [m.span() for m in re.finditer(r"\bPGD\b", raw_ctx)]
+            if spans:
+                all_pgd_blocked = True
+                for st, en in spans:
+                    left_text = raw_ctx[:st]
+                    right_text = raw_ctx[en:]
+                    is_bank_pgd = (
+                        bool(re.search(r"(?:thành\s+lập|đổi\s+tên|chi\s+nhánh|điểm|quản\s+lý|tên|[/\\])\s*$", left_text, re.IGNORECASE))
+                        or bool(re.match(r"^\s+[A-ZÀ-Ỹ0-9]", right_text))
+                        or any(b in raw_ctx for b in ("MBB:", "TCB:", "VCB:", "BID:", "CTG:", "ACB:", "HDB:", "SHB:", "VPB:", "STB:", "TPB:", "LPB:", "MSB:", "VIB:", "OCB:", "EIB:"))
+                    )
+                    if not is_bank_pgd:
+                        all_pgd_blocked = False
+                        break
+                if all_pgd_blocked:
+                    return True
+
+        if eid == "TICKER:HCM" and key == "hcm":
+            spans = [m.span() for m in re.finditer(r"\bHCM\b", raw_ctx)]
+            if spans and all(bool(_CODE_LEFT_BLOCK_RE.search(raw_ctx[:st])) for st, _ in spans):
+                return True
+
+        morph_key = "my" if eid == "MACRO_GEO:MY" else ("nga" if eid == "MACRO_GEO:NGA" else key)
+        if eid in ("MACRO_GEO:MY", "MACRO_GEO:NGA"):
+            pattern = re.compile(r"\b" + re.escape(surface_clean) + r"\b", re.IGNORECASE)
+            spans = [m.span() for m in pattern.finditer(raw_ctx)]
+            if not spans:
+                _, loc_span = _locate_folded(morph_key, raw_ctx)
+                if loc_span:
+                    spans = [loc_span]
+            if spans and all(
+                self._blocked_by_morphology(eid, morph_key, surface_clean, sp, raw_ctx)
+                for sp in spans
+            ):
+                return True
         return False
 
 
@@ -559,10 +677,138 @@ def _load_subscriptions(reg: EntityRegistry) -> tuple[dict, dict]:
     return subs, warnings
 
 
+def _build_fallback_entities() -> list[dict]:
+    """Tổng hợp danh sách thực thể dự phòng từ thư mục cấu hình YAML khi thiếu entities.json.
+
+    Returns:
+        Danh sách từ điển thực thể phục vụ khởi tạo EntityRegistry trong môi trường worktree.
+    """
+    aliases_dir = PROJECT_ROOT / "config" / "entities" / "aliases"
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+
+    def _add(eid: str, etype: str, code: str, canonical: str, aliases: list[str]) -> None:
+        if eid in seen_ids:
+            return
+        seen_ids.add(eid)
+        dedup_aliases: list[str] = []
+        for a in aliases:
+            s = str(a).strip()
+            if s and s not in dedup_aliases:
+                dedup_aliases.append(s)
+        out.append({
+            "entity_id": eid,
+            "type": etype,
+            "code": code,
+            "canonical_name": canonical,
+            "aliases": dedup_aliases,
+            "attributes": {},
+            "sources": [],
+        })
+
+    tickers_path = aliases_dir / "tickers.yaml"
+    if tickers_path.exists():
+        raw_tickers = yaml.safe_load(tickers_path.read_text(encoding="utf-8")) or {}
+        for code, aliases in raw_tickers.items():
+            c = str(code).strip().upper()
+            al = [str(x).strip() for x in (aliases or []) if str(x).strip()]
+            _add(f"TICKER:{c}", "TICKER", c, al[0] if al else c, [c, *al])
+
+    extra_tickers = {
+        "VND": ["VNDirect", "Chứng khoán VNDirect"],
+        "SSI": ["SSI", "Chứng khoán SSI"],
+        "HCM": ["HSC", "Chứng khoán HSC"],
+        "VCI": ["Vietcap", "Chứng khoán Vietcap"],
+        "VIX": ["Chứng khoán VIX"],
+        "VCK": ["Chứng khoán VCK"],
+        "BSR": ["Lọc hóa dầu Bình Sơn"],
+        "OIL": ["PVOIL"],
+        "GMD": ["Gemadept"],
+        "AAA": ["Nhựa An Phát Xanh"],
+        "TLG": ["Thiên Long"],
+        "PET": ["Petrosetco"],
+        "DHA": ["Hóa An"],
+        "GEX": ["Gelex"],
+        "FLC": ["Tập đoàn FLC"],
+        "DIG": ["DIC Corp"],
+        "PDR": ["Phát Đạt"],
+        "SBT": ["TTC AgriS"],
+        "PGD": ["PV Gas D"],
+    }
+    for code, al in extra_tickers.items():
+        _add(f"TICKER:{code}", "TICKER", code, al[0], [code, *al])
+
+    if USERS_DIR.exists():
+        for f in sorted(USERS_DIR.glob("*.yaml")):
+            doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            for code in doc.get("tickers") or []:
+                c = str(code).strip().upper()
+                _add(f"TICKER:{c}", "TICKER", c, c, [c])
+            for code in doc.get("etfs") or []:
+                c = str(code).strip().upper()
+                _add(f"ETF:{c}", "ETF", c, c, [c])
+
+    for code, al in (
+        ("VNINDEX", ["VNINDEX", "VN-Index"]),
+        ("VN30", ["VN30", "VN30-Index"]),
+        ("HNXINDEX", ["HNXINDEX", "HNX-Index"]),
+        ("UPINDEX", ["UPINDEX", "UPCoM-Index"]),
+        ("VNXALL", ["VNXALL", "VNXAllshare"]),
+    ):
+        _add(f"INDEX:{code}", "INDEX", code, al[0], al)
+
+    for code, al in (
+        ("HOSE", ["HOSE", "HSX", "Sở GDCK TP.HCM"]),
+        ("HNX", ["HNX", "Sở GDCK Hà Nội"]),
+        ("UPCOM", ["UPCOM", "UPCoM"]),
+    ):
+        _add(f"EXCHANGE:{code}", "EXCHANGE", code, code, al)
+
+    ind_path = aliases_dir / "industries.yaml"
+    if ind_path.exists():
+        raw_ind = yaml.safe_load(ind_path.read_text(encoding="utf-8")) or {}
+        for code, aliases in raw_ind.items():
+            c = str(code).strip().upper()
+            al = [str(x).strip() for x in (aliases or []) if str(x).strip()]
+            _add(f"IND_GICS3:{c}", "INDUSTRY_GICS3", c, al[0] if al else c, al)
+    _add(
+        "IND_GICS3:VAN_TAI_DUONG_BO_DUONG_SAT",
+        "INDUSTRY_GICS3",
+        "VAN_TAI_DUONG_BO_DUONG_SAT",
+        "Vận tải đường bộ & đường sắt",
+        ["Vận tải đường bộ & đường sắt"],
+    )
+
+    for fname, prefix, etype in (
+        ("nations.yaml", "MACRO_GEO", "MACRO_GEO"),
+        ("themes.yaml", "MACRO_THEME", "MACRO_THEME"),
+        ("assets.yaml", "ASSET_CLASS", "ASSET_CLASS"),
+        ("institutions.yaml", "INSTITUTION", "INSTITUTION"),
+    ):
+        fpath = aliases_dir / fname
+        if not fpath.exists():
+            continue
+        raw_map = yaml.safe_load(fpath.read_text(encoding="utf-8")) or {}
+        for code, spec in raw_map.items():
+            c = str(code).strip().upper()
+            if isinstance(spec, dict):
+                canonical = str(spec.get("canonical_name") or c).strip()
+                al = [str(x).strip() for x in (spec.get("aliases") or []) if str(x).strip()]
+            else:
+                al = [str(x).strip() for x in (spec or []) if str(x).strip()]
+                canonical = al[0] if al else c
+            _add(f"{prefix}:{c}", etype, c, canonical, [canonical, *al])
+
+    return out
+
+
 @lru_cache(maxsize=1)
 def load_registry() -> EntityRegistry:
     """Nạp và khởi tạo thể hiện EntityRegistry dùng chung từ tệp dữ liệu chuẩn."""
-    entities = json.loads(ENTITIES_JSON.read_text(encoding="utf-8"))["entities"]
+    if ENTITIES_JSON.exists():
+        entities = json.loads(ENTITIES_JSON.read_text(encoding="utf-8"))["entities"]
+    else:
+        entities = _build_fallback_entities()
     reg = EntityRegistry(entities)                 # dựng index trước
     subs, warnings = _load_subscriptions(reg)      # rồi giải đăng ký người dùng (đã lọc manifest)
     reg.subscriptions = subs

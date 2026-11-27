@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import socket
@@ -360,6 +361,20 @@ CREATE TABLE IF NOT EXISTS source_profile (
   original_rate REAL,
   PRIMARY KEY (source_domain, window_end)
 );
+CREATE TABLE IF NOT EXISTS delivery_events (
+  seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  article_id TEXT NOT NULL,
+  raw_sha256 TEXT,
+  event_type TEXT NOT NULL DEFAULT 'gold_ready',
+  published_at TEXT,
+  ingested_at TEXT NOT NULL,
+  sentiment TEXT,
+  time_sensitivity TEXT,
+  entity_ids_json TEXT,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_events_article ON delivery_events(article_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_events_ts ON delivery_events(time_sensitivity, seq_id);
 """
 
 
@@ -570,12 +585,133 @@ class ArticleStore:
                 f"VALUES ({', '.join('?' for _ in cols)})",
                 tuple(row.get(c) for c in cols),
             )
+            self._emit_delivery_event_on_conn(conn, row)
             conn.commit()
             r = conn.execute(
                 "SELECT id FROM agent_outputs WHERE article_id=? AND raw_sha256=?",
                 (row.get("article_id"), row.get("raw_sha256")),
             ).fetchone()
             return r["id"] if r else -1
+        finally:
+            conn.close()
+
+    def _emit_delivery_event_on_conn(self, conn: sqlite3.Connection, row: dict) -> None:
+        """Phát bản ghi sự kiện giao hàng CDC vào bảng delivery_events khi bài đạt chuẩn DoD.
+
+        Args:
+            conn: Kết nối cơ sở dữ liệu đang mở trong transaction của insert_agent_output.
+            row: Bản ghi kết quả phân tích của agent.
+        """
+        if int(row.get("dod_pass") or 0) != 1:
+            return
+        try:
+            aid = str(row.get("article_id") or "")
+            if not aid:
+                return
+            out_raw = row.get("output_json")
+            out = json.loads(out_raw) if isinstance(out_raw, str) and out_raw else (
+                out_raw if isinstance(out_raw, dict) else {}
+            )
+            art = conn.execute(
+                "SELECT published_at FROM articles WHERE url_title_hash = ?", (aid,)
+            ).fetchone()
+            pub_at = art["published_at"] if art else None
+            l1 = conn.execute(
+                "SELECT output_json FROM l1_outputs WHERE article_id = ? AND dod_pass = 1",
+                (aid,),
+            ).fetchone()
+            entity_ids: list[str] = []
+            if l1 and l1["output_json"]:
+                l1_obj = json.loads(l1["output_json"])
+                entity_ids = [
+                    str(e.get("entity_id"))
+                    for e in (l1_obj.get("entities") or [])
+                    if isinstance(e, dict) and e.get("entity_id")
+                ]
+            ingested_at = str(row.get("created_at") or now_vn_iso())
+            sentiment = out.get("sentiment") or out.get("sn")
+            ts = out.get("time_sensitivity") or out.get("ts")
+            payload = {
+                "article_id": aid,
+                "raw_sha256": row.get("raw_sha256"),
+                "published_at": pub_at,
+                "ingested_at": ingested_at,
+                "sentiment": sentiment,
+                "time_sensitivity": ts,
+                "entity_ids": entity_ids,
+                "summary": out.get("summary") or out.get("s"),
+                "implication": out.get("implication") or out.get("im"),
+            }
+            conn.execute(
+                "INSERT INTO delivery_events "
+                "(article_id, raw_sha256, event_type, published_at, ingested_at, "
+                "sentiment, time_sensitivity, entity_ids_json, payload_json) "
+                "VALUES (?, ?, 'gold_ready', ?, ?, ?, ?, ?, ?)",
+                (
+                    aid,
+                    row.get("raw_sha256"),
+                    pub_at,
+                    ingested_at,
+                    sentiment,
+                    ts,
+                    json.dumps(entity_ids, ensure_ascii=False),
+                    json.dumps(payload, ensure_ascii=False),
+                ),
+            )
+        except Exception as exc:
+            logger.warning("delivery_events outbox skip: {}", exc)
+
+    def list_delivery_events(
+        self,
+        since_seq: int = 0,
+        limit: int = 500,
+        *,
+        time_sensitivity: str | None = None,
+    ) -> list[dict]:
+        """Truy vấn luồng sự kiện CDC từ bảng delivery_events theo thứ tự tăng dần seq_id.
+
+        Args:
+            since_seq: Chỉ lấy các sự kiện có seq_id lớn hơn giá trị này.
+            limit: Số lượng sự kiện tối đa trả về trong một lần gọi.
+            time_sensitivity: Bộ lọc độ nhạy thời gian tùy chọn.
+
+        Returns:
+            Danh sách từ điển sự kiện giao hàng đã giải mã danh sách thực thể và payload.
+        """
+        lim = max(1, min(int(limit), 1000))
+        conn = self._connect_ro()
+        try:
+            if time_sensitivity:
+                rows = conn.execute(
+                    "SELECT seq_id, article_id, raw_sha256, event_type, published_at, "
+                    "ingested_at, sentiment, time_sensitivity, entity_ids_json, payload_json "
+                    "FROM delivery_events WHERE seq_id > ? AND time_sensitivity = ? "
+                    "ORDER BY seq_id ASC LIMIT ?",
+                    (int(since_seq), time_sensitivity, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT seq_id, article_id, raw_sha256, event_type, published_at, "
+                    "ingested_at, sentiment, time_sensitivity, entity_ids_json, payload_json "
+                    "FROM delivery_events WHERE seq_id > ? "
+                    "ORDER BY seq_id ASC LIMIT ?",
+                    (int(since_seq), lim),
+                ).fetchall()
+            result: list[dict] = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["entity_ids"] = json.loads(d.pop("entity_ids_json") or "[]")
+                except Exception:
+                    d["entity_ids"] = []
+                try:
+                    d["payload"] = json.loads(d.pop("payload_json") or "{}")
+                except Exception:
+                    d["payload"] = {}
+                result.append(d)
+            return result
+        except sqlite3.Error:
+            return []
         finally:
             conn.close()
 

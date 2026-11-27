@@ -74,7 +74,12 @@ def run(cmd: list[str], *, cwd: Path = PROJECT_ROOT, check: bool = True) -> int:
     script = next((Path(c).name for c in cmd if c.endswith(".py")), label)
     with tracing.span(script, "script", tracing.SCRIPT_ACTORS.get(script),
                       span_id=_span_id(script)) as sp:
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", **sp.env()}
+        env = {
+            **os.environ,
+            "PYTHONIOENCODING": "utf-8",
+            "OPS_ALLOW_PARTIAL_INGEST": "1",
+            **sp.env(),
+        }
         res = subprocess.run(cmd, cwd=str(cwd), env=env)
         sp.set(rc=res.returncode)
         if res.returncode != 0:

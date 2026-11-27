@@ -162,6 +162,7 @@ class Orchestrator:
             # notify là tiện ích — không được làm hỏng export (graceful degradation)
             logger.error("Notify lỗi (bỏ qua): {}: {}", type(e).__name__, e)
         self.writer.flush()  # đảm bảo bài cycle này đã commit trước export/checkpoint
+        self._derive_captured_inline(all_new)
         self._export_csv()
         self._wal_checkpoint()
         logger.info(
@@ -170,6 +171,28 @@ class Orchestrator:
             time.monotonic() - cycle_start,
         )
         return len(all_new)
+
+    def _derive_captured_inline(self, articles: list) -> int:
+        """Tinh chế Silver tức thì cho các bài viết mới thu thập có tạo tác Bronze hợp lệ.
+
+        Args:
+            articles: Danh sách các đối tượng Article vừa được ghi vào cơ sở dữ liệu.
+
+        Returns:
+            Số lượng bài viết đã được tinh chế lên tầng Silver thành công.
+        """
+        if not articles:
+            return 0
+        from src.scrapers.capture_mixin import derive_inline_for_article
+
+        derived = 0
+        for art in articles:
+            res = derive_inline_for_article(self.store, art)
+            if res is not None and res.get("ok") and res.get("silver_ok", True):
+                derived += 1
+        if derived:
+            logger.info("Inline Silver derivation: {} articles derived on capture", derived)
+        return derived
 
     def _export_csv(self) -> None:
         """Tự động xuất tệp CSV các bài viết trong ngày hôm nay."""

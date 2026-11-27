@@ -8,16 +8,19 @@ sensor:
   max_age_minutes: 90            # T2: bài chờ lâu nhất vượt mức này thì vét
   age_rule_hours: [6, 22]        # T2 chỉ áp trong khung giờ này; ban đêm chỉ T1
   flush_windows: ["07:15-07:45", "12:15-12:45", "15:15-15:45", "17:15-17:45"]   # T3
+  express_windows: ["08:30-11:30", "13:00-15:15"]   # T0: ngắt ưu tiên Tier-1 trong giờ giao dịch HOSE
+  express_tier1_threshold: 1     # T0: số bài Tier-1 tối thiểu để mở đợt khẩn trong giờ giao dịch
   lookback_days: 1               # phạm vi tự động: hôm nay + N ngày trước; tồn đọng cũ xử lý riêng
 
 wave:
   runner: agy
   limit: 100
-  batch: 50
-  concurrency: 2
+  batch: 25
+  concurrency: 4
   max_repair_rounds: 2
   max_attempts_per_article: 2    # bài đã vào đủ số đợt này mà vẫn chưa qua DoD thì không tự thử lại
   cooldown_minutes: 30           # nghỉ sau đợt hỏng không do provider; /run bỏ qua
+  stale_wave_release_minutes: 60 # tự động nhả bài của đợt FAILED/PARKED quá hạn (ADR 0021)
   progress_silence_minutes: 25   # analyze im lặng quá mức này là treo
   min_free_gb: 5
   deadlines_minutes:

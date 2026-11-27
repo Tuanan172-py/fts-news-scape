@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.agent.distill import (                      # noqa: E402
     DEFAULT_MAX_TOKENS_PER_ARTICLE,
+    _QUANT_RE,
     distill_stats,
     estimate_tokens,
 )
@@ -341,20 +342,37 @@ def row_paragraphs(row: sqlite3.Row,
     return distill_stats(text, max_tokens=max_tokens)["paragraphs"] or []
 
 
-def is_thin(paragraphs: list[str]) -> bool:
-    """Bài mỏng khi không đủ hai đoạn đạt độ dài trích dẫn.
+SINGLE_PARA_FLASH_MIN_CHARS = 120
+_FLASH_DISCLOSURE_RE = re.compile(
+    r"(?:^[A-Z0-9]{3}\s*:|\[BẢNG(?:\s+PDF|\s+XLSX)?\s*:|\[TRÍCH\s+ĐÍNH\s+KÈM\s+PDF|\[BIỂU\s+"
+    r"|\d+(?:[.,]\d+)?\s*(?:%|tỷ|triệu|nghìn\s*tỷ|đồng|usd|vnd|cp|cổ\s*phiếu|mã|điểm|lần|hợp\s*đồng))",
+    re.IGNORECASE,
+)
 
-    Cổng Gold đòi hai trích dẫn nguyên văn, mỗi trích dẫn là một đoạn văn đạt
-    `MIN_CITATION_CHARS`. Bài mỏng qua được nhận diện thực thể nhưng trượt Gold
-    một cách tất định, nên phải loại khỏi packet thay vì đốt token.
+
+def is_thin(paragraphs: list[str]) -> bool:
+    """Kiểm tra bài có quá mỏng để dựng phần phân tích nội dung hay không.
+
+    Chấp nhận bài có từ hai đoạn văn đạt `MIN_CITATION_CHARS`, hoặc bài một đoạn
+    tin nhanh/công bố thông tin từ `SINGLE_PARA_FLASH_MIN_CHARS` ký tự trở lên
+    có chứa số liệu định lượng, bảng đính kèm hoặc tiền tố mã chứng khoán (ADR 0018, ADR 0024).
 
     Args:
         paragraphs: Mảng đoạn văn sẽ gửi cho mô hình.
 
     Returns:
-        True khi bài không bao giờ dựng được phần nội dung.
+        True khi bài không đủ điều kiện dựng phần nội dung.
     """
-    return sum(1 for p in paragraphs if len(p) >= MIN_CITATION_CHARS) < 2
+    eligible = [p for p in (paragraphs or []) if len(p or "") >= MIN_CITATION_CHARS]
+    if len(eligible) >= 2:
+        return False
+    if len(eligible) == 1:
+        p0 = eligible[0]
+        if len(p0) >= SINGLE_PARA_FLASH_MIN_CHARS and (
+            _FLASH_DISCLOSURE_RE.search(p0) or _QUANT_RE.search(p0)
+        ):
+            return False
+    return True
 
 
 def is_thin_row(row) -> bool:

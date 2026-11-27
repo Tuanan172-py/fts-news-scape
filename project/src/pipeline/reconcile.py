@@ -74,6 +74,12 @@ def sitemap_urls(domain: str, start: date, end: date, fetch: Fetch) -> list[str]
         return [f"https://www.tinnhanhchungkhoan.vn/sitemaps/news-{y}-{m}.xml" for y, m in months]
     if domain == "vneconomy.vn":
         return ["https://vneconomy.vn/sitemap/latest-news.xml"]
+    if domain == "vietstock.vn":
+        return ["https://vietstock.vn/sitemap.xml"]
+    if domain == "vietnambiz.vn":
+        return ["https://vietnambiz.vn/sitemap.xml"]
+    if domain == "thoibaotaichinhvietnam.vn":
+        return ["https://thoibaotaichinhvietnam.vn/sitemap.xml"]
     if domain == "cafef.vn":
         urls = ["https://cafef.vn/latest-news-sitemap.xml"]
         index = fetch("https://cafef.vn/sitemap.xml")

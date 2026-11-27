@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextlib import contextmanager
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -11,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from src.agent.article_contract import (  # noqa: F401
     build_user_message,
@@ -119,6 +121,21 @@ def resolve_agy() -> str:
     return "agy"
 
 
+def _write_if_changed(path: Path, content: str) -> None:
+    """Ghi nội dung vào tệp chỉ khi tệp chưa tồn tại hoặc nội dung thay đổi.
+
+    Args:
+        path: Đường dẫn tệp đích.
+        content: Nội dung chuỗi cần ghi.
+    """
+    try:
+        if path.exists() and path.read_text(encoding="utf-8") == content:
+            return
+    except OSError:
+        pass
+    path.write_text(content, encoding="utf-8")
+
+
 def build_sandbox_profile(
     profile_dir: Path,
     core_text: str,
@@ -164,13 +181,13 @@ def build_sandbox_profile(
         "- Trả kết quả trực tiếp dưới dạng duy nhất là mảng JSON hợp lệ chứa các bản ghi phân tích.\n"
     )
     agent_content = frontmatter + (core_text or "") + instruction_guard
-    agent_path.write_text(agent_content, encoding="utf-8")
+    _write_if_changed(agent_path, agent_content)
 
     # Nếu có work_dir, đồng bộ thêm vào .agents/agents của workspace con
     if work_dir is not None:
         work_agents_dir = work_dir / ".agents" / "agents"
         work_agents_dir.mkdir(parents=True, exist_ok=True)
-        (work_agents_dir / f"{agent_name}.md").write_text(agent_content, encoding="utf-8")
+        _write_if_changed(work_agents_dir / f"{agent_name}.md", agent_content)
 
     # 2. settings.json cô lập hoàn toàn quyền hạn
     cli_dir = profile_dir / ".gemini" / "antigravity-cli"
@@ -180,7 +197,7 @@ def build_sandbox_profile(
         "permissions": {"allow": []},
         "trustedWorkspaces": [],
     }
-    settings_path.write_text(json.dumps(settings_data, indent=2), encoding="utf-8")
+    _write_if_changed(settings_path, json.dumps(settings_data, indent=2))
 
     # 3. hooks.json phòng thủ chặn đứng mọi lượt gọi công cụ
     config_dir = profile_dir / "config"
@@ -195,7 +212,7 @@ def build_sandbox_profile(
             }
         ]
     }
-    hooks_path.write_text(json.dumps(hooks_data, indent=2), encoding="utf-8")
+    _write_if_changed(hooks_path, json.dumps(hooks_data, indent=2))
 
     return {
         "agent": agent_path,
@@ -212,6 +229,7 @@ class AgyRunner:
         work_root: Thư mục làm việc rỗng chứa tiến trình con.
         model: Mã mô hình được ghim.
         timeout_seconds: Giới hạn thời gian chờ tối đa cho một lượt gọi.
+        max_profile_slots: Số lượng hồ sơ worker bền vững tối đa để tái sử dụng.
     """
 
     def __init__(
@@ -221,6 +239,7 @@ class AgyRunner:
         work_root: Path | None = None,
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        max_profile_slots: int = 8,
     ):
         """Khởi tạo AgyRunner với các cấu hình thư mục cách ly.
 
@@ -229,15 +248,46 @@ class AgyRunner:
             work_root: Thư mục làm việc rỗng ngoài kho mã.
             model: Mã mô hình sử dụng.
             timeout_seconds: Thời gian tối đa chờ phản hồi.
+            max_profile_slots: Số lượng khe hồ sơ bền vững tối đa trong bể.
         """
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         self.profile_root = profile_root or (local_app / "news-scape" / "agy_profiles")
         self.work_root = work_root or (local_app / "news-scape" / "agy_work")
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.max_profile_slots = max(1, int(max_profile_slots))
+        self._slot_pool: queue.Queue[int] = queue.Queue()
+        for idx in range(self.max_profile_slots):
+            self._slot_pool.put(idx)
 
         self.profile_root.mkdir(parents=True, exist_ok=True)
         self.work_root.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def _checkout_slot(self, batch_id: str) -> Iterator[tuple[str, Path, Path]]:
+        """Mượn một khe hồ sơ làm việc bền vững từ bể và trả lại sau khi xong lô.
+
+        Args:
+            batch_id: Mã định danh lô bài viết.
+
+        Yields:
+            Bộ ba (tên_khe, thư_mục_profile, thư_mục_work).
+        """
+        borrowed: int | None = None
+        try:
+            borrowed = self._slot_pool.get_nowait()
+            slot_idx = borrowed
+        except queue.Empty:
+            slot_idx = abs(hash(batch_id)) % self.max_profile_slots
+        slot_name = f"worker_slot_{slot_idx:02d}"
+        profile_dir = self.profile_root / slot_name
+        work_dir = self.work_root / slot_name
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            yield slot_name, profile_dir, work_dir
+        finally:
+            if borrowed is not None:
+                self._slot_pool.put(borrowed)
 
     def run_batch(
         self,
@@ -338,94 +388,92 @@ class AgyRunner:
                 error_message=f"Lỗi đọc tệp task.json: {exc}",
             )
 
-        # 2. Chuẩn bị thư mục làm việc rỗng và Sandboxed Worker Profile
-        profile_dir = self.profile_root / batch_id
-        work_dir = self.work_root / batch_id
-        work_dir.mkdir(parents=True, exist_ok=True)
-        build_sandbox_profile(profile_dir, core_text, work_dir=work_dir)
+        # 2. Chuẩn bị thư mục làm việc rỗng và Sandboxed Worker Profile theo khe bền vững
+        with self._checkout_slot(batch_id) as (slot_name, profile_dir, work_dir):
+            build_sandbox_profile(profile_dir, core_text, work_dir=work_dir)
 
-        cmd = [
-            resolve_agy(),
-            "-p=",
-            "--agent",
-            "article-processor",
-            "--model",
-            self.model,
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            f"--print-timeout={self.timeout_seconds}s",
-            "--disable-slash-commands",
-        ]
+            cmd = [
+                resolve_agy(),
+                "-p=",
+                "--agent",
+                "article-processor",
+                "--model",
+                self.model,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                f"--print-timeout={self.timeout_seconds}s",
+                "--disable-slash-commands",
+            ]
 
-        env = os.environ.copy()
-        env["USERPROFILE"] = str(profile_dir)
-        env["HOME"] = str(profile_dir)
-        env["ANTIGRAVITY_APP_DATA_DIR"] = str(profile_dir / ".gemini" / "antigravity-cli")
-        env["PYTHONUTF8"] = "1"
+            env = os.environ.copy()
+            env["USERPROFILE"] = str(profile_dir)
+            env["HOME"] = str(profile_dir)
+            env["ANTIGRAVITY_APP_DATA_DIR"] = str(profile_dir / ".gemini" / "antigravity-cli")
+            env["PYTHONUTF8"] = "1"
 
-        ndjson_input = json.dumps(
-            {"event": "user", "message": {"content": build_user_message(task_content)}},
-            ensure_ascii=False,
-        ) + "\n"
+            ndjson_input = json.dumps(
+                {"event": "user", "message": {"content": build_user_message(task_content)}},
+                ensure_ascii=False,
+            ) + "\n"
 
-        # 4. Thực thi subprocess (kèm tự động thử lại nếu gặp lỗi tạm thời RETRYABLE)
-        max_attempts = 2
-        for attempt in range(max_attempts):
-            if mock_subprocess:
-                proc_res = mock_subprocess(cmd, ndjson_input, env, work_dir)
-                stdout_text = proc_res.stdout
-                stderr_text = proc_res.stderr
-                return_code = proc_res.returncode
-            else:
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        input=ndjson_input,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        cwd=str(work_dir),
-                        env=env,
-                        timeout=self.timeout_seconds + 30,
+            # 4. Thực thi subprocess (kèm tự động thử lại nếu gặp lỗi tạm thời RETRYABLE)
+            max_attempts = 2
+            for attempt in range(max_attempts):
+                if mock_subprocess:
+                    proc_res = mock_subprocess(cmd, ndjson_input, env, work_dir)
+                    stdout_text = proc_res.stdout
+                    stderr_text = proc_res.stderr
+                    return_code = proc_res.returncode
+                else:
+                    try:
+                        proc = subprocess.run(
+                            cmd,
+                            input=ndjson_input,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            cwd=str(work_dir),
+                            env=env,
+                            timeout=self.timeout_seconds + 30,
+                        )
+                        stdout_text = proc.stdout
+                        stderr_text = proc.stderr
+                        return_code = proc.returncode
+                    except subprocess.TimeoutExpired:
+                        return AgyExecutionResult(
+                            ok=False,
+                            batch_id=batch_id,
+                            status="TIMEOUT",
+                            latency_seconds=time.time() - start_time,
+                            error_message=f"Quá thời gian thực thi {self.timeout_seconds} giây.",
+                        )
+                    except Exception as exc:
+                        return AgyExecutionResult(
+                            ok=False,
+                            batch_id=batch_id,
+                            status="FATAL",
+                            error_message=f"Lỗi khởi chạy tiến trình agy: {exc}",
+                        )
+
+                err_lower = (stderr_text or "").lower()
+                is_retryable = (
+                    return_code != 0
+                    and (
+                        "retryable:true" in err_lower
+                        or return_code == 3
+                        or "503" in err_lower
+                        or "unavailable" in err_lower
+                        or "502" in err_lower
+                        or "bad gateway" in err_lower
                     )
-                    stdout_text = proc.stdout
-                    stderr_text = proc.stderr
-                    return_code = proc.returncode
-                except subprocess.TimeoutExpired:
-                    return AgyExecutionResult(
-                        ok=False,
-                        batch_id=batch_id,
-                        status="TIMEOUT",
-                        latency_seconds=time.time() - start_time,
-                        error_message=f"Quá thời gian thực thi {self.timeout_seconds} giây.",
-                    )
-                except Exception as exc:
-                    return AgyExecutionResult(
-                        ok=False,
-                        batch_id=batch_id,
-                        status="FATAL",
-                        error_message=f"Lỗi khởi chạy tiến trình agy: {exc}",
-                    )
-
-            err_lower = (stderr_text or "").lower()
-            is_retryable = (
-                return_code != 0
-                and (
-                    "retryable:true" in err_lower
-                    or return_code == 3
-                    or "503" in err_lower
-                    or "unavailable" in err_lower
-                    or "502" in err_lower
-                    or "bad gateway" in err_lower
                 )
-            )
-            if is_retryable and attempt < max_attempts - 1:
-                time.sleep(3)
-                continue
-            break
+                if is_retryable and attempt < max_attempts - 1:
+                    time.sleep(3)
+                    continue
+                break
 
         latency = time.time() - start_time
 
@@ -564,6 +612,7 @@ class AgyRunner:
 
         meta_info = {
             "batch_id": batch_id,
+            "profile_slot": slot_name,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "agent_provider": "agy",
             "model_used": self.model,

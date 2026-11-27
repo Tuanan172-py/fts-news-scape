@@ -145,3 +145,128 @@ def classify(prev: dict | None, cur: dict, *,
     if dom_changed:
         return "TEMPLATE_DRIFT", "manual_review"
     return "CONTENT_CHANGED", "re_extract"
+
+
+def detect_domain_drift(
+    recent_versions: list[dict],
+    *,
+    window_size: int = 50,
+    recent_slice: int = 10,
+    divergence_threshold: float = 0.50,
+    broken_threshold: float = 0.30,
+) -> dict:
+    """Phát hiện trượt cấu trúc DOM trên luồng bài viết mới theo từng tên miền.
+
+    So sánh phân phối chữ ký `dom_path_sig` và tỷ lệ lỗi bộ chọn của nhóm bài mới nhất
+    (`recent_slice`) với cửa sổ nền (`window_size - recent_slice` bài liền trước).
+
+    Args:
+        recent_versions: Danh sách các bản ghi phiên bản bài viết theo thứ tự thời gian tăng dần.
+        window_size: Tổng kích thước cửa sổ mẫu dùng để phân tích.
+        recent_slice: Số lượng bài viết mới nhất ở cuối cửa sổ cần kiểm định.
+        divergence_threshold: Ngưỡng tỷ lệ lệch chữ ký DOM để phát cảnh báo drift.
+        broken_threshold: Ngưỡng tỷ lệ lỗi bộ chọn để phát cảnh báo hỏng cấu trúc.
+
+    Returns:
+        Từ điển chứa cờ `drifted`, lý do `reason`, `divergence_rate`, `broken_rate`,
+        `dominant_baseline_sigs` và `sample_size`.
+    """
+    items = list(recent_versions or [])[-window_size:]
+    min_required = max(recent_slice + 5, 10)
+    if len(items) < min_required or recent_slice <= 0:
+        return {
+            "drifted": False,
+            "reason": "insufficient_history",
+            "divergence_rate": 0.0,
+            "broken_rate": 0.0,
+            "dominant_baseline_sigs": [],
+            "sample_size": len(items),
+        }
+
+    baseline = items[:-recent_slice]
+    current = items[-recent_slice:]
+
+    baseline_sigs = {
+        str(r.get("dom_path_sig") or "").strip()
+        for r in baseline
+        if str(r.get("dom_path_sig") or "").strip()
+    }
+
+    diverged = 0
+    broken = 0
+    for r in current:
+        sig = str(r.get("dom_path_sig") or "").strip()
+        if not sig or (baseline_sigs and sig not in baseline_sigs):
+            diverged += 1
+        is_broken = (
+            bool(r.get("selector_drift"))
+            or r.get("state") in ("SELECTOR_BROKEN", "TEMPLATE_DRIFT")
+            or r.get("capture_status") not in (None, "", "ok")
+            or r.get("extraction_quality") in ("low", "empty")
+        )
+        if is_broken:
+            broken += 1
+
+    divergence_rate = round(diverged / len(current), 4)
+    broken_rate = round(broken / len(current), 4)
+
+    if broken_rate >= broken_threshold:
+        reason = "high_broken_rate"
+        drifted = True
+    elif divergence_rate >= divergence_threshold:
+        reason = "dom_signature_divergence"
+        drifted = True
+    else:
+        reason = "stable"
+        drifted = False
+
+    return {
+        "drifted": drifted,
+        "reason": reason,
+        "divergence_rate": divergence_rate,
+        "broken_rate": broken_rate,
+        "dominant_baseline_sigs": sorted(baseline_sigs),
+        "sample_size": len(items),
+    }
+
+
+def check_store_domain_drift(
+    store,
+    source_domain: str,
+    *,
+    window_size: int = 50,
+    recent_slice: int = 10,
+    divergence_threshold: float = 0.50,
+    broken_threshold: float = 0.30,
+) -> dict:
+    """Truy vấn lịch sử phiên bản của một tên miền từ kho dữ liệu và kiểm tra trượt cấu trúc DOM.
+
+    Args:
+        store: Đối tượng ArticleStore quản lý cơ sở dữ liệu.
+        source_domain: Tên miền nguồn cần kiểm tra.
+        window_size: Tổng số bản ghi phiên bản gần nhất cần lấy.
+        recent_slice: Số bản ghi mới nhất dùng để đối chiếu với tập nền.
+        divergence_threshold: Ngưỡng cảnh báo tỷ lệ lệch chữ ký DOM.
+        broken_threshold: Ngưỡng cảnh báo tỷ lệ lỗi bộ chọn.
+
+    Returns:
+        Từ điển kết quả phân tích độ lệch cấu trúc từ `detect_domain_drift`.
+    """
+    conn = store.connect()
+    try:
+        rows = conn.execute(
+            "SELECT dom_path_sig, capture_status, selector_drift, state, captured_at "
+            "FROM article_versions WHERE source_domain = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (source_domain, window_size),
+        ).fetchall()
+    finally:
+        conn.close()
+    chronological = [dict(r) for r in reversed(rows)]
+    return detect_domain_drift(
+        chronological,
+        window_size=window_size,
+        recent_slice=recent_slice,
+        divergence_threshold=divergence_threshold,
+        broken_threshold=broken_threshold,
+    )

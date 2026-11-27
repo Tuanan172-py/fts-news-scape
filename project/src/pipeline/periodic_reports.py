@@ -6,9 +6,12 @@ báo cáo từ tiêu đề, lưu trữ nội dung HTML và tải tệp đính k�
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import unicodedata
+import zlib
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -17,6 +20,7 @@ from loguru import logger
 from src.core.models import now_vn_iso
 from src.crawler.raw_store import RawStore
 from src.crawler.robots import RobotsGate
+from src.pipeline.silver_builder import TableDistiller
 
 BASE_URL = "https://www.nso.gov.vn"
 API_POSTS = f"{BASE_URL}/wp-json/wp/v2/posts"
@@ -314,3 +318,223 @@ class PeriodicReportSource:
             conn.commit()
         finally:
             conn.close()
+
+
+class SheetExtractor:
+    """Bộ trích xuất bảng số liệu từ tệp đính kèm Excel (.xlsx) thành các đoạn văn tự mô tả."""
+
+    @classmethod
+    def extract_xlsx_bytes(
+        cls,
+        xlsx_bytes: bytes,
+        *,
+        max_chars: int = TableDistiller.MAX_CHUNK_CHARS,
+    ) -> list[str]:
+        """Đọc các trang tính từ mảng byte .xlsx, xử lý ô gộp và xuất các đoạn `[BẢNG XLSX: ...]`.
+
+        Args:
+            xlsx_bytes: Nội dung nhị phân của tệp .xlsx.
+            max_chars: Giới hạn ký tự tối đa cho mỗi đoạn bảng đầu ra.
+
+        Returns:
+            Danh sách các đoạn văn bản `[BẢNG XLSX: ...]`, hoặc danh sách rỗng nếu tệp không hợp lệ.
+        """
+        if not xlsx_bytes:
+            return []
+        try:
+            import openpyxl
+
+            wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
+        except Exception as e:
+            logger.debug("[xlsx] không đọc được workbook: {}", e)
+            return []
+
+        out: list[str] = []
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            max_r = min(ws.max_row or 0, 200)
+            max_c = min(ws.max_column or 0, 30)
+            if max_r < 2 or max_c < 2:
+                continue
+
+            grid: list[list[str]] = [
+                ["" for _ in range(max_c)] for _ in range(max_r)
+            ]
+            for r_idx in range(1, max_r + 1):
+                for c_idx in range(1, max_c + 1):
+                    val = ws.cell(row=r_idx, column=c_idx).value
+                    if val is not None:
+                        grid[r_idx - 1][c_idx - 1] = " ".join(str(val).split())
+
+            for m_range in ws.merged_cells.ranges:
+                if m_range.min_row > max_r or m_range.min_col > max_c:
+                    continue
+                top_val = grid[m_range.min_row - 1][m_range.min_col - 1]
+                if not top_val:
+                    continue
+                for r_idx in range(m_range.min_row, min(m_range.max_row, max_r) + 1):
+                    for c_idx in range(m_range.min_col, min(m_range.max_col, max_c) + 1):
+                        if not grid[r_idx - 1][c_idx - 1]:
+                            grid[r_idx - 1][c_idx - 1] = top_val
+
+            non_empty_rows = [row for row in grid if any(row)]
+            if len(non_empty_rows) < 2:
+                continue
+
+            if (
+                len(non_empty_rows) >= 3
+                and not any(re.search(r"\d", c) for c in non_empty_rows[1] if c)
+                and len(set(c for c in non_empty_rows[0] if c)) < len([c for c in non_empty_rows[1] if c])
+            ):
+                merged_header: list[str] = []
+                for h1, h2 in zip(non_empty_rows[0], non_empty_rows[1]):
+                    if h1 and h2 and h1 != h2:
+                        merged_header.append(f"{h1} - {h2}")
+                    else:
+                        merged_header.append(h2 or h1)
+                non_empty_rows = [merged_header] + non_empty_rows[2:]
+
+            chunks = TableDistiller.serialize_table(
+                non_empty_rows,
+                caption=sheet_name,
+                tag_label="BẢNG XLSX",
+                max_chars=max_chars,
+            )
+            out.extend(chunks)
+        return out
+
+    @classmethod
+    def extract_xlsx_file(
+        cls,
+        path: str | Path,
+        *,
+        max_chars: int = TableDistiller.MAX_CHUNK_CHARS,
+    ) -> list[str]:
+        """Đọc tệp .xlsx trên đĩa và trả về danh sách các đoạn `[BẢNG XLSX: ...]`.
+
+        Args:
+            path: Đường dẫn tới tệp .xlsx trên đĩa.
+            max_chars: Giới hạn ký tự tối đa cho mỗi đoạn bảng đầu ra.
+
+        Returns:
+            Danh sách các đoạn văn bản `[BẢNG XLSX: ...]`.
+        """
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return []
+        return cls.extract_xlsx_bytes(data, max_chars=max_chars)
+
+
+_PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+_PDF_TEXT_PAREN_RE = re.compile(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)")
+_PDF_HEX_UTF16_RE = re.compile(rb"<(FEFF[0-9A-Fa-f]+)>")
+
+
+def _unescape_pdf_literal(raw: bytes) -> str:
+    """Giải mã chuỗi ký tự literal trong toán tử văn bản PDF."""
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == 92 and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in (110, 114, 116):
+                out.append(32)
+                i += 2
+                continue
+            out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return bytes(out).decode("utf-8", errors="replace").strip()
+
+
+def extract_pdf_paragraphs(
+    pdf_bytes: bytes,
+    *,
+    max_chars: int = TableDistiller.MAX_CHUNK_CHARS,
+) -> list[str]:
+    """Trích xuất văn bản từ tệp PDF số thành các đoạn `[TRÍCH ĐÍNH KÈM PDF - Trang N] ...`.
+
+    Args:
+        pdf_bytes: Nội dung nhị phân của tệp PDF.
+        max_chars: Giới hạn ký tự tối đa cho mỗi đoạn văn đầu ra.
+
+    Returns:
+        Danh sách các đoạn văn trích xuất từ tệp PDF, mỗi đoạn không vượt quá max_chars.
+    """
+    if not pdf_bytes or not pdf_bytes.startswith(b"%PDF"):
+        return []
+
+    pages_text: list[str] = []
+
+    for mod_name in ("fitz", "pypdf", "pdfplumber"):
+        try:
+            if mod_name == "fitz":
+                import fitz  # type: ignore[import-not-found]
+
+                doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+                pages_text = [page.get_text("text").strip() for page in doc]
+                break
+            if mod_name == "pypdf":
+                import pypdf  # type: ignore[import-not-found]
+
+                reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+                pages_text = [(p.extract_text() or "").strip() for p in reader.pages]
+                break
+            if mod_name == "pdfplumber":
+                import pdfplumber  # type: ignore[import-not-found]
+
+                with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+                    pages_text = [(p.extract_text() or "").strip() for p in pdf.pages]
+                break
+        except Exception:
+            continue
+
+    if not any(pages_text):
+        for idx, m in enumerate(_PDF_STREAM_RE.finditer(pdf_bytes), start=1):
+            stream_data = m.group(1)
+            for candidate in (stream_data,):
+                try:
+                    decompressed = zlib.decompress(candidate)
+                except Exception:
+                    decompressed = candidate
+                fragments: list[str] = []
+                for pm in _PDF_TEXT_PAREN_RE.finditer(decompressed):
+                    txt = _unescape_pdf_literal(pm.group(1))
+                    if txt:
+                        fragments.append(txt)
+                for hm in _PDF_HEX_UTF16_RE.finditer(decompressed):
+                    try:
+                        raw_hex = bytes.fromhex(hm.group(1).decode("ascii"))
+                        txt = raw_hex.decode("utf-16-be", errors="replace").strip()
+                        if txt:
+                            fragments.append(txt)
+                    except Exception:
+                        continue
+                if fragments:
+                    pages_text.append(" ".join(fragments))
+
+    out: list[str] = []
+    for page_no, raw_page in enumerate(pages_text, start=1):
+        cleaned = " ".join(raw_page.split()).strip()
+        if not cleaned:
+            continue
+        prefix = f"[TRÍCH ĐÍNH KÈM PDF - Trang {page_no}] "
+        budget = max(80, max_chars - len(prefix))
+        start = 0
+        while start < len(cleaned):
+            window = cleaned[start : start + budget]
+            if start + budget < len(cleaned):
+                cut = max(window.rfind(". "), window.rfind("; "), window.rfind(" "))
+                cut = cut + 1 if cut > budget // 3 else len(window)
+            else:
+                cut = len(window)
+            piece = cleaned[start : start + cut].strip()
+            if piece:
+                out.append(f"{prefix}{piece}")
+            start += cut
+    return out

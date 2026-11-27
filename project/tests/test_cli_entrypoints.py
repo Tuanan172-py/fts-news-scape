@@ -10,6 +10,7 @@ Cả hai nằm trên đường morninger gọi subprocess mỗi 5 phút, nên ch
 tính năng auto-drain mà vẫn để 403 test xanh.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +34,13 @@ AUTOMATION_CLIS = [
     "scripts/pipeline_radar.py",
     "scripts/article_run.py",
     "scripts/article_tick.py",
+    "scripts/article_pack.py",
+    "scripts/article_expand.py",
+    "scripts/ops_daemon.py",
+    "scripts/capture_reconcile.py",
+    "scripts/story_cluster.py",
+    "scripts/signal_build.py",
+    "scripts/token_ledger.py",
 ]
 
 
@@ -54,17 +62,22 @@ def test_cli_help_runs_clean_through_pipe(script):
         f"{script} --help ném traceback:\n{proc.stderr[-1000:]}")
 
 
-def test_backfill_deferred_dry_run_is_safe_and_reports():
+def test_backfill_deferred_dry_run_is_safe_and_reports(tmp_path):
     """Đường auto-drain của morninger phải chạy trọn vẹn và in được báo cáo.
 
     Không `--fetch` nên không chạm mạng; vẫn đi qua toàn bộ argparse → truy vấn → in
     tổng kết (dòng tổng kết có emoji/tiếng Việt).
     """
+    env = {
+        **os.environ,
+        "MONOCLE_DB_PATH": str(tmp_path / "cli_smoke.db"),
+        "MONOCLE_ALLOW_SYNCED_DB": "1",
+    }
     proc = subprocess.run(
         [sys.executable, str(PROJECT_ROOT / "scripts/maintenance/backfill_deferred.py"),
          "--mode", "all", "--limit", "3", "--dry-run", "--budget-seconds", "30"],
         cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=120,
-        encoding="utf-8", errors="replace",
+        encoding="utf-8", errors="replace", env=env,
     )
     assert proc.returncode == 0, f"exit={proc.returncode}\n{proc.stderr[-1000:]}"
     assert "Traceback" not in proc.stderr, proc.stderr[-1000:]

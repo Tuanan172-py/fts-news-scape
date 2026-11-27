@@ -40,7 +40,18 @@ def resolve_project_path(path: str | Path) -> Path:
 CONFIG_DIR = PROJECT_ROOT / "config"
 DOMAINS_DIR = CONFIG_DIR / "domains"
 
-DATA_DIR = PROJECT_ROOT / "data"
+
+def resolve_data_dir() -> Path:
+    """Phân giải thư mục dữ liệu gốc từ biến môi trường hoặc thư mục dự án.
+
+    Returns:
+        Đường dẫn tuyệt đối tới thư mục dữ liệu.
+    """
+    env_dir = os.getenv("MONOCLE_DATA_DIR")
+    return Path(env_dir).resolve() if env_dir else (PROJECT_ROOT / "data")
+
+
+DATA_DIR = resolve_data_dir()
 LOGS_DIR = PROJECT_ROOT / "logs"
 REPO_ROOT = PROJECT_ROOT.parent
 

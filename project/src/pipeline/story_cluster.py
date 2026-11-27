@@ -1,4 +1,4 @@
-"""Cụm hoá bài trùng lặp theo câu chuyện, tất định, không xoá và không sửa bài (ADR 0016)."""
+"""Cụm hoá bài trùng lặp theo câu chuyện, tất định, không xoá và không sửa bài (ADR 0016, ADR 0023)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -20,6 +21,8 @@ MIN_SHINGLES_FOR_MATCH = 40   # bài quá ngắn thì containment không đáng 
 TITLE_OVERLAP_MIN = 0.3
 COPY_WINDOW_H = 72.0
 CANDIDATE_WINDOW_H = 48.0
+EVENT_CHAIN_WINDOW_H = 60 * 24.0   # chuỗi diễn biến sự kiện dọc theo thời gian (60 ngày)
+EVENT_CHAIN_TITLE_MIN = 0.25
 SHINGLE_WORDS = 5
 MIN_BODY_CHARS = 200
 BOILERPLATE_DF_RATIO = 0.02   # shingle xuất hiện ở trên 2% số bài là khuôn mẫu
@@ -217,6 +220,31 @@ def title_overlap(a: Doc, b: Doc) -> float:
     return len(wa & wb) / max(len(wa | wb), 1)
 
 
+def compute_fact_novelty(earlier: Doc, later: Doc) -> dict[str, Any]:
+    """Xác định mức độ thông tin mới giữa bài cập nhật và bài gốc dựa trên tập số liệu và mã CP.
+
+    Args:
+        earlier: Bài xuất hiện sớm hơn (bài gốc hoặc mỏ neo).
+        later: Bài xuất hiện muộn hơn trong cùng cụm sự kiện.
+
+    Returns:
+        Từ điển gồm `novelty` ('none' | 'new_facts' | 'minor'), `new_numbers` và `new_tickers`.
+    """
+    new_nums = sorted(later.sig_nums - earlier.sig_nums)
+    new_tickers = sorted(later.tickers - earlier.tickers)
+    if new_nums:
+        novelty = "new_facts"
+    elif new_tickers:
+        novelty = "minor"
+    else:
+        novelty = "none"
+    return {
+        "novelty": novelty,
+        "new_numbers": new_nums[:6],
+        "new_tickers": new_tickers[:6],
+    }
+
+
 def _pick_rep(members: list[Doc]) -> Doc:
     return min(members, key=lambda d: (d.ts if d.ts is not None else float("inf"), -d.raw_len, d.id))
 
@@ -252,11 +280,100 @@ def _cluster_id(canonical_id: str) -> str:
     return "S" + hashlib.sha1(canonical_id.encode()).hexdigest()[:12]
 
 
+def _event_chain_id(root_canonical_id: str) -> str:
+    return "E" + hashlib.sha1(root_canonical_id.encode()).hexdigest()[:12]
+
+
+def assign_event_chains(docs: list[Doc], rows: list[dict]) -> list[dict]:
+    """Liên kết các cụm câu chuyện cùng mã CP và chủ đề trong cửa sổ 60 ngày thành chuỗi sự kiện.
+
+    Giữ nguyên `cluster_id` cấp 1 (cửa sổ 48-72h) để không làm sai lệch tần suất đưa tin từng sự
+    kiện, đồng thời ghi `event_chain_id` và `chain_seq` vào `evidence` để theo dõi vòng đời sự kiện
+    (tin đồn -> đính chính -> văn bản chính thức -> kết quả).
+
+    Args:
+        docs: Danh sách Doc đã dựng.
+        rows: Danh sách dòng kết quả `cluster_members` từ `build_clusters`.
+
+    Returns:
+        Danh sách dòng `rows` đã được bổ sung `event_chain_id` và `chain_seq` trong `evidence`.
+    """
+    if not rows or not docs:
+        return rows
+    by_id = {d.id: d for d in docs}
+    canon_by_cluster: dict[str, Doc] = {}
+    for r in rows:
+        if r["role"] == "canonical" and r["article_id"] in by_id:
+            canon_by_cluster[r["cluster_id"]] = by_id[r["article_id"]]
+
+    ordered_cids = sorted(
+        canon_by_cluster,
+        key=lambda cid: (
+            canon_by_cluster[cid].ts if canon_by_cluster[cid].ts is not None else float("inf"),
+            canon_by_cluster[cid].id,
+        ),
+    )
+    chain_uf = _UF(ordered_cids)
+    for idx_b, cid_b in enumerate(ordered_cids):
+        doc_b = canon_by_cluster[cid_b]
+        if not doc_b.tickers:
+            continue
+        best_score = 0.0
+        best_cid_a: str | None = None
+        for idx_a in range(idx_b):
+            cid_a = ordered_cids[idx_a]
+            doc_a = canon_by_cluster[cid_a]
+            if not (doc_a.tickers & doc_b.tickers):
+                continue
+            if _same_series_other_issue(doc_a, doc_b):
+                continue
+            dt = _hours(doc_a, doc_b)
+            if dt > EVENT_CHAIN_WINDOW_H:
+                continue
+            tj = title_overlap(doc_a, doc_b)
+            shared_nums = doc_a.sig_nums & doc_b.sig_nums
+            if tj >= EVENT_CHAIN_TITLE_MIN or len(shared_nums) >= 1:
+                score = tj + 0.15 * len(shared_nums)
+                if score > best_score:
+                    best_score = score
+                    best_cid_a = cid_a
+        if best_cid_a is not None:
+            chain_uf.union(best_cid_a, cid_b)
+
+    chains: dict[str, list[str]] = defaultdict(list)
+    for cid in ordered_cids:
+        chains[chain_uf.find(cid)].append(cid)
+
+    cluster_chain_meta: dict[str, tuple[str, int]] = {}
+    for root_cid, member_cids in chains.items():
+        member_cids_sorted = sorted(
+            member_cids,
+            key=lambda cid: (
+                canon_by_cluster[cid].ts if canon_by_cluster[cid].ts is not None else float("inf"),
+                canon_by_cluster[cid].id,
+            ),
+        )
+        root_doc = canon_by_cluster[member_cids_sorted[0]]
+        ec_id = _event_chain_id(root_doc.id)
+        for seq_idx, cid in enumerate(member_cids_sorted):
+            cluster_chain_meta[cid] = (ec_id, seq_idx)
+
+    for r in rows:
+        meta = cluster_chain_meta.get(r["cluster_id"])
+        if meta:
+            ec_id, seq_idx = meta
+            ev = dict(r.get("evidence") or {})
+            ev["event_chain_id"] = ec_id
+            ev["chain_seq"] = seq_idx
+            r["evidence"] = ev
+    return rows
+
+
 def build_clusters(docs: list[Doc]) -> list[dict]:
     """Gom bài thành cụm câu chuyện và gán vai trò cho từng bài.
 
     Vai trò: `canonical` (phân tích đầy đủ), `copy` (kế thừa kết quả của một bài trong
-    cùng thành phần chép lại), `candidate` (cùng sự kiện với một cụm khác, chờ chế độ chênh).
+    cùng thành phần chép lại), `candidate` (cùng sự kiện với một cụm khác, kèm phân loại novelty).
 
     Args:
         docs: Các bài trong cửa sổ cần cụm hoá.
@@ -282,7 +399,7 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
 
     # T1 và ứng viên T2/T3 từ độ chồng shingle.
     cand_edges: list[tuple[int, int, float, dict]] = []
-    for (i, j), (cont, jac, shared) in _pair_scores(docs).items():
+    for (i, j), (cont, jac, _shared) in _pair_scores(docs).items():
         a, b = docs[i], docs[j]
         if cont < CANDIDATE_CONTAINMENT or _same_series_other_issue(a, b):
             continue
@@ -311,7 +428,6 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
     for i in ids:
         comp_members[copy_uf.find(i)].append(i)
     rep_of_comp = {c: _pick_rep([docs[i] for i in m]) for c, m in comp_members.items()}
-    idx_of = {d.id: i for i, d in enumerate(docs)}
     comp_of = {i: copy_uf.find(i) for i in ids}
 
     # Cụm câu chuyện: mỗi thành phần chỉ nối vào láng giềng tốt nhất xuất hiện sớm hơn, để một
@@ -326,7 +442,8 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
         if ci == cj:
             continue
         later, earlier = (ci, cj) if _order(ci) > _order(cj) else (cj, ci)
-        neighbours[later].append((score, earlier, ev))
+        nov = compute_fact_novelty(rep_of_comp[earlier], rep_of_comp[later])
+        neighbours[later].append((score, earlier, {**ev, **nov}))
     story_uf = _UF(list(comp_members))
     best_anchor: dict[int, tuple[float, int, dict]] = {}
     for c, options in neighbours.items():
@@ -358,7 +475,10 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
                             method, ev = "series", {"series_key": d.series}
                     else:
                         score, anchor_c, ev = best_anchor.get(c, (None, canon_comp, {}))
-                        ev = {**ev, "same_event_as": rep_of_comp[anchor_c].id}
+                        anchor_doc = rep_of_comp[anchor_c]
+                        if "novelty" not in ev:
+                            ev = {**ev, **compute_fact_novelty(anchor_doc, rep)}
+                        ev = {**ev, "same_event_as": anchor_doc.id}
                         role, method = "candidate", "shingle"
                 else:
                     sc, how = copy_edge.get(i, (1.0, "sha"))
@@ -366,7 +486,7 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
                     ev = {"inherit_from": rep.id}
                 rows.append({"article_id": d.id, "cluster_id": cid, "role": role, "method": method,
                              "score": score, "evidence": ev, "decided_by": "code", "decided_at": now})
-    return rows
+    return assign_event_chains(docs, rows)
 
 
 def _epoch(iso: str | None) -> float | None:
@@ -435,7 +555,7 @@ def write_clusters(conn: sqlite3.Connection, rows: list[dict], docs: list[Doc]) 
     for cid, members in clusters.items():
         canon = next(m for m in members if m["role"] == "canonical")
         stamps = [by_id[m["article_id"]].ts for m in members if by_id[m["article_id"]].ts is not None]
-        iso = lambda t: datetime.fromtimestamp(t, VN_TZ).isoformat(timespec="seconds") if t else None
+        iso = lambda t: datetime.fromtimestamp(t, VN_TZ).isoformat(timespec="seconds") if t else None  # noqa: E731
         conn.execute(
             "INSERT INTO story_clusters (cluster_id, canonical_id, first_seen_at, last_seen_at, "
             "n_members, n_sources, built_at) VALUES (?, ?, ?, ?, ?, ?, ?) "

@@ -2,24 +2,18 @@
 
 <!-- Step 9 handoff. OVERWRITE this (never append) at the end of every session. Keep to one screen. -->
 
-> **Phiên OpenCode 2026-10-05 (Tier 2+3, DONE): đợt W10051122 HOÀN TẤT 500/500.**
-> - 5 vòng vá OpenRouter free $0 (256→36→30→11→0) rồi phát hiện packet cũ: đóng lúc Silver chưa có, trích RSS ngắn.
-> - Sửa lane đọc Silver trước (pack/runner/wp v1.1), `--repair` làm mới, expand dồn hàng cũ, ingest bỏ tệp rỗng. Finish 15:30: L1 100%, nội dung 100%.
-> - ADR 0018 accepted (Human duyệt hướng a). Test 146 passed. 5 test khác rớt do phiên US-036, không thuộc phạm vi này.
+> **Phiên Spearhead Upgrade & `fpa-toolkit` Integration Architecture (2026-11-27, DONE — ADRs 0021..0024, US-038..041):**
+> - **Wave A (`ADR 0021`, `US-038` — Pipeline, `ops_daemon` & Real-Time Streaming):** Tách `DATA_DIR` theo `MONOCLE_DATA_DIR`; cờ `--allow-partial` (`OPS_ALLOW_PARTIAL_INGEST=1`) tách lỗi DoD bản ghi lẻ khỏi huỷ đợt để `verify_wave(min_coverage=0.90)` quyết định; luật `T0` Express Interrupt cho bài Tier-1 trong giờ giao dịch HOSE (`08:30–11:30`, `13:00–15:15`) và chống đói ngày mới tại `SensorReading.target_date`; hạ lô chuẩn `batch: 25, concurrency: 4`; pool profile bền vững `worker_slot_00..07` cho `AgyRunner`; tự nhả đợt `FAILED`/`PARKED` quá hạn (`release_stale_waves`); bảng CDC Outbox `delivery_events(seq_id)` + API `GET /api/v1/events`; cảnh báo khoá tệp Excel (`wave.deliver_locked`); cô lập DB tạm cho `test_cli_entrypoints.py`.
+> - **Wave B (`ADR 0022`, `US-039` — Coverage Completeness & Quantitative Silver):** `TableDistiller` bảo toàn bảng số liệu tài chính ($\ge 2$ hàng, $\ge 2$ cột, $\ge 20\%$ mật độ số) thành các đoạn `[BẢNG: ...]` ($\le 1.600$ ký tự, lặp tiêu đề cột khi tách) nguyên văn trong `silver["cleaned_text"]`; tinh chế Silver tức thì ngay trong chu kỳ cào (`derive_inline_for_article`); ghi sổ `discovered_urls` trước bộ lọc từ khoá (Rule 10 §2.2); sửa `backfill_url()` gọi 1 lượt HTTP GET duy nhất và khôi phục `published_at`; nhận diện mã bài `vneconomy.vn` trong `url_key()`; phát hiện trượt cấu trúc DOM trên luồng bài mới (`detect_domain_drift`); bổ sung `SheetExtractor` (`.xlsx`) và `extract_pdf_paragraphs` (`.pdf`); khôi phục 19/19 `test_periodic_reports.py`.
+> - **Wave C (`ADR 0023`, `US-040` — Financial Knowledge Graph, Entity Precision & Semantic DoD):** Bổ sung `strip_legal_affixes()` và `EntityRegistry.is_blocked_surface()` (kiểm tra đa vị trí xuất hiện) trong `IntentResolver`; xây dựng Đồ thị Tri thức Tài chính có hiệu lực thời gian (`kg_resolver.py` + `knowledge_graph.yaml`) cho phân giải 1-hop (`PER`/`SUBSIDIARY`/`PROJECT` $\rightarrow$ `TICKER:*`) và lan truyền chuỗi giá trị 2-hop (`INPUT_COST_EXPOSURE`); tái căn cứ thực thể khi kế thừa bài chép (`_reground_l1_for_copy`, khôi phục 9/9 `test_inherit.py`); tính độ mới 0-token (`compute_fact_novelty`) và chuỗi sự kiện 60 ngày (`event_chain_id`) trong `story_cluster.py`; bổ sung 3 cổng Semantic DoD (`check_number_grounding`, `check_citation_entailment`, `check_near_copy_shingles`) trong `dod.py` và CLI `curate_entities_pack.py`.
+> - **Wave D (`ADR 0024`, `US-041` — 4-Tuple Entity Polarity, Catalyst Taxonomy & PIT Integrity):** Mở rộng tương thích ngược `article-compact-v2` hỗ trợ cả cặp 2 phần tử và bộ 4 phần tử `[surface, GROUP, ROLE(P|M), POLARITY(+|-|0)]` cùng các trường tuỳ chọn `ek` (12 nhóm sự kiện), `hz` (`act|gui|rec`), `qf` (bộ số liệu định lượng neo theo đoạn) và `compute_catalyst_score` 0-token (khoá trần `PR_CSR <= 0.15`); giữ thực thể đa phạm vi (`title`, `body`, `inferred`, `kg`) trong `build_l1_output()`; tháo gỡ bế tắc bài công bố nhanh 1 đoạn tại `is_thin()`; sửa toàn bộ 4 lỗi rò rỉ Point-in-Time trong `signals.py` (lịch nghỉ lễ HOSE, đẩy bài chỉ có ngày sang `23:59:59 -> T+1`, chuẩn hoá `source_profile` trượt nhân quả `[d-29, d]`, tổng hợp sắc thái cấp thực thể); bổ sung `pit_features.py` (6 khung giờ phiên HOSE + `verify_zero_lookahead`) và CLI `falsification_audit.py` (**50/50 câu hỏi kiểm định PASS trên 5/5 cổng**).
 
-> **Phiên ổn định pipeline 2026-10-05 (US-037, một phần):** audit điều phối `docs/proposals/audit-dieu-phoi-agent-2026-10-05.md`, kế hoạch `~/.claude/plans/lovely-herding-moler.md`.
-> - Xong (R-01 đến R-05): phản hồi thô của agy lưu khi lô rỗng (`ops_logs/waves/<đợt>/raw/`); `/retry` bị chặn sau 2 lần `max_repair_rounds` vòng vá; mỗi vòng vá tính lần thử cho từng bài; nghỉ 30 phút sau đợt hỏng (`wave.cooldown_minutes`); lệnh dạng đường dẫn Git Bash được khôi phục hoặc bị từ chối; chạy tay có ba chế độ `--mode backlog|bench|adhoc` tự đăng ký `ops_waves`, vết, giữ chỗ, khoá provider, kiểm va chạm (`src/ops/manual.py`); span cho OpenRouter; probe độ phủ thu thập. Daemon đã khởi động lại bằng mã mới.
-> - Đã nhả W10021650, W10051042, W10051050 (`/cancel`). Phân luồng (`src/ops/lanes.py`): auto, backlog, bench; mỗi luồng tối đa một đợt, đợt tay không còn chặn sensor; `/stop` huỷ mọi luồng. Mô tả ở `ops-daemon-reference.md` mục 8.
-> - Chưa làm: R-06, R-07 (cào bù và `raw_html`) vì trùng phạm vi phiên US-036 đang chạy; R-08 phần nhả đợt hỏng.
-> - Test: bộ ops và `test_ops_manual.py` xanh. 5 test ngoài phạm vi đang đỏ do phiên khác: `test_inherit` (1), `test_periodic_reports` (4).
-
-- **Updated:** 2026-10-05 (Data plane decoupled; clean commit 737d8ce; ready for Research-FPA/news-scraper)
-- **Điểm vào vận hành:** `pipeline_radar.py status` · `ops_daemon.py status` · `scripts/harness_cli.py git status`
-- **Tài liệu:** ADR 0018, ADR 0019 (`0019-loai-bai-mong-khoi-packet-article-lane.md`) · `project/docs/operations/ops-daemon.md`
+- **Updated:** 2026-11-27 (Nhánh `research_spearhead_financial_toolkit` sạch, 100% AST & pytest PASS, sẵn sàng tích hợp cục bộ vào `fpa-toolkit`)
+- **Điểm vào vận hành & kiểm định:** `pipeline_radar.py status` · `ops_daemon.py status` · `project/scripts/falsification_audit.py --json` · `scripts/harness_cli.py git status`
+- **Tài liệu quyết định mới:** ADR 0021 · ADR 0022 · ADR 0023 · ADR 0024
 
 ## Next Steps
 
-1. **Cấp quyền Write GitHub**: Tài khoản GitHub cần quyền Write/Collaborator trên `https://github.com/Research-FPA/news-scraper` để thực thi `git push fpa main`.
-2. **Push mã nguồn**: Sau khi có quyền, chạy `git push -u fpa main` (hoặc push cả branch `feature/article-lane-remove-gates`).
-3. **Data Plane**: Toàn bộ data (Silver, work packages, task packets, outputs, sqlite) đã untrack khỏi Git, vận hành qua SharePoint `FRA - Data/news/` và local SSD.
-
+1. **Tích hợp `fpa-toolkit` Consumer**: Nối `fpa-toolkit` vào `GET /api/v1/events?since_seq=<N>` (hoặc bảng `delivery_events`) và `pit_features.build_pit_feature_rows()` để huấn luyện/kiểm định mô hình alpha không rò rỉ tương lai.
+2. **Bật Bộ Cào Tầng 0 (Exchange Layer-0)**: Triển khai collector có `CaptureMixin` cho công bố thông tin trực tiếp từ `HOSE`/`HNX`/`UPCoM`/`VSDC` và chuyển `CafeF`/`FireAnt` sang luồng firehose toàn thị trường.
+3. **Vòng Cải Tiến Tự Động**: Đặt lịch chạy `project/scripts/falsification_audit.py --json` và `project/scripts/curate_entities_pack.py` hằng tuần trong `ops_daemon`.

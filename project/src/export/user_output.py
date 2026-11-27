@@ -159,6 +159,7 @@ class UserOutputWriter:
         self.reg = registry
         self.output_root = Path(output_root)
         self.enabled = set(enabled) if enabled is not None else None  # None = mọi user
+        self.last_locked: list[tuple[Path, Path]] = []
 
     # -- query gated ----------------------------------------------------------
     def gated_rows(self, *, date: str | None = None, days: int | None = None) -> list[dict]:
@@ -402,6 +403,7 @@ class UserOutputWriter:
         bucket: dict[tuple[str, str], list[tuple]] = {}
         matched_article_ids: set[str] = set()
         locked: list[tuple[Path, Path]] = []      # (file đích stale, snapshot đã ghi thay)
+        self.last_locked = []
 
         for r in rows:
             eset = self._entity_ids(r["l1_json"])
@@ -491,6 +493,7 @@ class UserOutputWriter:
                             user, d, len(finals), len(new), len(upgraded), n_l1_only, actual.name)
             counts[user] = counts.get(user, 0) + len(finals)
 
+        self.last_locked = list(locked)
         if locked:
             logger.warning(
                 "[FILE LOCK] {} file output KHÔNG cập nhật được vì đang mở ở tiến trình khác: {}. "

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from bs4 import BeautifulSoup
 from loguru import logger
 
+from src.core.base_scraper import extract_published_at
 from src.crawler.backoff import SourceBackoff
 from src.crawler.raw_store import RawStore
 from src.crawler.robots import RobotsGate
@@ -14,6 +17,57 @@ _EMPTY_MARKERS = (
     "vui lòng bật javascript", "please enable javascript",
     "checking your browser", "access denied", "captcha",
 )
+
+
+def derive_inline_for_article(
+    store,
+    article,
+    *,
+    silver_dir: str | None = None,
+    package_dir: str | None = None,
+) -> dict | None:
+    """Tinh chế tức thì bài viết vừa thu thập từ tầng Bronze lên tầng Silver và đưa vào Catalog.
+
+    Args:
+        store: Đối tượng ArticleStore quản lý cơ sở dữ liệu.
+        article: Đối tượng Article vừa hoàn tất capture tầng Bronze.
+        silver_dir: Thư mục lưu trữ kết quả Silver (mặc định suy từ gốc tạo tác Bronze).
+        package_dir: Thư mục lưu trữ gói công việc (mặc định suy từ gốc tạo tác Bronze).
+
+    Returns:
+        Từ điển kết quả từ `process_meta`, hoặc None nếu bài viết không đủ điều kiện tinh chế.
+    """
+    if store is None or article is None:
+        return None
+    cap = (getattr(article, "metadata", None) or {}).get("capture") or {}
+    if cap.get("capture_status") not in ("ok", "partial"):
+        return None
+    html_path = str(cap.get("html_path") or "").strip()
+    if not html_path or not html_path.endswith(".html"):
+        return None
+    meta_path = html_path[:-5] + ".meta.json"
+    hp_obj = Path(html_path)
+    mp_obj = Path(meta_path)
+    if not (hp_obj.is_file() and mp_obj.is_file()):
+        return None
+
+    try:
+        data_root = mp_obj.resolve().parents[3]
+    except IndexError:
+        data_root = mp_obj.resolve().parent
+    s_dir = silver_dir or str(data_root / "silver")
+    p_dir = package_dir or str(data_root / "work_packages")
+
+    try:
+        from src.pipeline.run import process_meta
+
+        res = process_meta(store, str(mp_obj), silver_dir=s_dir, package_dir=p_dir)
+        if res.get("ok") and res.get("silver_ok", True):
+            store.clear_silver_failure(str(mp_obj))
+        return res
+    except Exception as e:
+        logger.warning("[inline-silver] derive failed for {}: {}", meta_path, e)
+        return None
 
 
 class CaptureMixin:
@@ -63,11 +117,15 @@ class CaptureMixin:
                 self.http.rate_limiter.wait(url, cd)
 
         # adaptive backoff pause (D4)
-        if self.backoff is not None:
-            self.backoff.before_fetch(domain)
-
-        resp = self.http.get_response(url, referer=referer,
-                                      timeout=self.config.get("timeout", 30))
+        prefetched = getattr(self, "_prefetched_response", None)
+        if prefetched is not None and prefetched[0] == url:
+            self._prefetched_response = None
+            resp = prefetched[1]
+        else:
+            if self.backoff is not None:
+                self.backoff.before_fetch(domain)
+            resp = self.http.get_response(url, referer=referer,
+                                          timeout=self.config.get("timeout", 30))
         status = getattr(resp, "status_code", None) if resp is not None else None
         if self.backoff is not None:
             self.backoff.observe(domain, status if status is not None else 503)
@@ -88,6 +146,12 @@ class CaptureMixin:
             return None
 
         html = resp.text
+        if not getattr(article, "published_at", "") and (
+            getattr(article, "metadata", None) or {}
+        ).get("backfill"):
+            recovered_dt = extract_published_at(html, getattr(self, "date_scope", ""))
+            if recovered_dt:
+                article.published_at = recovered_dt
         node = None
         try:
             node = BeautifulSoup(html, "lxml").select_one(selector)

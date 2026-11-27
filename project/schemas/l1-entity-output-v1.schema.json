@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fra.local/schemas/l1-entity-output-v1.schema.json",
   "title": "L1 entity-recognition output v1 — provider-agnostic",
-  "description": "Output BẤT KỲ agent nào nhận handoff L1 PHẢI emit. Nhiệm vụ: nhận diện thực thể trong TIÊU ĐỀ (chưa xử lý body) và tự chấm checklist theo từng nhóm thực thể. ASCII keys.",
+  "description": "Output BẤT KỲ agent nào nhận handoff L1 hoặc Article Lane PHẢI emit. Hỗ trợ thực thể ở cả tiêu đề và thân bài kèm vai trò, xuất xứ và sắc thái gắn theo thực thể (ADR 0024). ASCII keys.",
   "type": "object",
   "required": [
     "l1_output_version", "article_id", "title", "recognized",
@@ -13,7 +13,7 @@
     "l1_output_version": {"type": "string"},
     "article_id": {"type": "string"},
     "title": {"type": "string", "description": "tiêu đề đã phân tích (nguyên văn)"},
-    "recognized": {"type": "boolean", "description": "có nhận diện được ≥1 thực thể trong tiêu đề không"},
+    "recognized": {"type": "boolean", "description": "có nhận diện được ≥1 thực thể trong bài không"},
     "entities": {
       "type": "array",
       "description": "các thực thể nhận diện được",
@@ -21,17 +21,22 @@
         "type": "object",
         "required": ["surface", "type", "method", "in_list"],
         "properties": {
-          "surface": {"type": "string", "description": "chuỗi xuất hiện trong tiêu đề (PHẢI là substring của title)"},
+          "surface": {"type": "string", "description": "chuỗi xuất hiện trong bài"},
           "entity_id": {"type": ["string", "null"], "description": "entity_id trong danh sách, null nếu ngoài danh sách"},
           "type": {"type": "string", "enum": [
             "TICKER", "ETF", "SECURITY_OTHER", "INDEX", "EXCHANGE",
             "INDUSTRY_GICS1", "INDUSTRY_GICS2", "INDUSTRY_GICS3",
             "MACRO_GEO", "MACRO_THEME", "ASSET_CLASS", "INSTITUTION", "UNKNOWN"
           ]},
-          "method": {"type": "string", "enum": ["exact_code", "alias", "semantic"],
-            "description": "exact_code/alias = code làm được; semantic = suy luận của agent"},
+          "method": {"type": "string", "enum": ["exact_code", "alias", "semantic", "kg_1hop", "kg_2hop"],
+            "description": "exact_code/alias = code làm được; semantic = suy luận của agent; kg_1hop/kg_2hop = phân giải đồ thị tri thức"},
           "in_list": {"type": "boolean", "description": "có ánh xạ được vào danh sách entity không"},
-          "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+          "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+          "role": {"type": "string", "enum": ["primary", "mentioned"]},
+          "provenance": {"type": "string", "enum": ["BOTH", "LLM_ONLY", "CODE_ONLY", "KG_1HOP", "KG_2HOP"]},
+          "ent_sentiment": {"type": ["string", "null"], "enum": ["positive", "negative", "neutral", "pos", "neg", "neu", null]},
+          "source": {"type": "string", "enum": ["title", "body", "inferred", "kg"]},
+          "via_kg": {"type": ["string", "null"]}
         }
       }
     },
@@ -51,7 +56,6 @@
         "institution":     {"type": "string", "enum": ["done", "none", "out_of_list"]}
       }
     },
-
     "unlisted_candidates": {
       "type": "array", "items": {"type": "string"},
       "description": "tên/thương hiệu nhận ra nhưng CHƯA có trong danh sách → đề xuất bổ sung"

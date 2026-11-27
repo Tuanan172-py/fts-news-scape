@@ -1,0 +1,342 @@
+# knowledge_graph.yaml — Đồ thị tri thức tài chính đa bước (ADR 0023).
+# Phục vụ phân giải thực thể 1-hop (PER -> TICKER, SUBSIDIARY -> TICKER, PROJECT -> TICKER)
+# và truyền dẫn chuỗi giá trị 2-hop (INPUT_COST_EXPOSURE -> beneficiary / victim tickers).
+
+version: "1.0"
+
+persons:
+  - id: "PER:TRAN_DINH_LONG"
+    canonical_name: "Trần Đình Long"
+    aliases: ["Trần Đình Long", "bầu Long"]
+    roles:
+      - entity_id: "TICKER:HPG"
+        role: "Chairman"
+        valid_from: "2007-01-01"
+        valid_to: null
+  - id: "PER:PHAM_NHAT_VUONG"
+    canonical_name: "Phạm Nhật Vượng"
+    aliases: ["Phạm Nhật Vượng"]
+    roles:
+      - entity_id: "TICKER:VIC"
+        role: "Chairman"
+        valid_from: "2007-01-01"
+        valid_to: null
+  - id: "PER:NGUYEN_THI_PHUONG_THAO"
+    canonical_name: "Nguyễn Thị Phương Thảo"
+    aliases: ["Nguyễn Thị Phương Thảo", "bà Phương Thảo"]
+    roles:
+      - entity_id: "TICKER:VJC"
+        role: "Chairman"
+        valid_from: "2011-01-01"
+        valid_to: null
+      - entity_id: "TICKER:HDB"
+        role: "ViceChairman"
+        valid_from: "2011-01-01"
+        valid_to: null
+  - id: "PER:TRUONG_GIA_BINH"
+    canonical_name: "Trương Gia Bình"
+    aliases: ["Trương Gia Bình"]
+    roles:
+      - entity_id: "TICKER:FPT"
+        role: "Chairman"
+        valid_from: "2006-01-01"
+        valid_to: null
+  - id: "PER:NGUYEN_DUC_TAI"
+    canonical_name: "Nguyễn Đức Tài"
+    aliases: ["Nguyễn Đức Tài"]
+    roles:
+      - entity_id: "TICKER:MWG"
+        role: "Chairman"
+        valid_from: "2009-01-01"
+        valid_to: null
+  - id: "PER:NGUYEN_DANG_QUANG"
+    canonical_name: "Nguyễn Đăng Quang"
+    aliases: ["Nguyễn Đăng Quang"]
+    roles:
+      - entity_id: "TICKER:MSN"
+        role: "Chairman"
+        valid_from: "2009-01-01"
+        valid_to: null
+  - id: "PER:HO_HUNG_ANH"
+    canonical_name: "Hồ Hùng Anh"
+    aliases: ["Hồ Hùng Anh"]
+    roles:
+      - entity_id: "TICKER:TCB"
+        role: "Chairman"
+        valid_from: "2008-01-01"
+        valid_to: null
+  - id: "PER:NGO_CHI_DUNG"
+    canonical_name: "Ngô Chí Dũng"
+    aliases: ["Ngô Chí Dũng"]
+    roles:
+      - entity_id: "TICKER:VPB"
+        role: "Chairman"
+        valid_from: "2010-01-01"
+        valid_to: null
+  - id: "PER:DUONG_CONG_MINH"
+    canonical_name: "Dương Công Minh"
+    aliases: ["Dương Công Minh"]
+    roles:
+      - entity_id: "TICKER:STB"
+        role: "Chairman"
+        valid_from: "2017-06-30"
+        valid_to: null
+  - id: "PER:DO_MINH_PHU"
+    canonical_name: "Đỗ Minh Phú"
+    aliases: ["Đỗ Minh Phú"]
+    roles:
+      - entity_id: "TICKER:TPB"
+        role: "Chairman"
+        valid_from: "2012-01-01"
+        valid_to: null
+  - id: "PER:DO_QUANG_HIEN"
+    canonical_name: "Đỗ Quang Hiển"
+    aliases: ["Đỗ Quang Hiển", "bầu Hiển"]
+    roles:
+      - entity_id: "TICKER:SHB"
+        role: "Chairman"
+        valid_from: "2008-01-01"
+        valid_to: null
+  - id: "PER:MAI_KIEU_LIEN"
+    canonical_name: "Mai Kiều Liên"
+    aliases: ["Mai Kiều Liên"]
+    roles:
+      - entity_id: "TICKER:VNM"
+        role: "CEO"
+        valid_from: "2003-01-01"
+        valid_to: null
+  - id: "PER:DAO_HUU_HUYEN"
+    canonical_name: "Đào Hữu Huyền"
+    aliases: ["Đào Hữu Huyền"]
+    roles:
+      - entity_id: "TICKER:DGC"
+        role: "Chairman"
+        valid_from: "2014-01-01"
+        valid_to: null
+  - id: "PER:TRUONG_THI_LE_KHANH"
+    canonical_name: "Trương Thị Lệ Khanh"
+    aliases: ["Trương Thị Lệ Khanh"]
+    roles:
+      - entity_id: "TICKER:VHC"
+        role: "Chairman"
+        valid_from: "2007-01-01"
+        valid_to: null
+  - id: "PER:LE_VAN_QUANG"
+    canonical_name: "Lê Văn Quang"
+    aliases: ["Lê Văn Quang"]
+    roles:
+      - entity_id: "TICKER:MPC"
+        role: "CEO"
+        valid_from: "2006-01-01"
+        valid_to: null
+  - id: "PER:BUI_THANH_NHON"
+    canonical_name: "Bùi Thành Nhơn"
+    aliases: ["Bùi Thành Nhơn"]
+    roles:
+      - entity_id: "TICKER:NVL"
+        role: "Chairman"
+        valid_from: "2016-01-01"
+        valid_to: null
+  - id: "PER:NGUYEN_VAN_DAT"
+    canonical_name: "Nguyễn Văn Đạt"
+    aliases: ["Nguyễn Văn Đạt"]
+    roles:
+      - entity_id: "TICKER:PDR"
+        role: "Chairman"
+        valid_from: "2010-01-01"
+        valid_to: null
+  - id: "PER:DOAN_NGUYEN_DUC"
+    canonical_name: "Đoàn Nguyên Đức"
+    aliases: ["Đoàn Nguyên Đức", "bầu Đức"]
+    roles:
+      - entity_id: "TICKER:HAG"
+        role: "Chairman"
+        valid_from: "2008-01-01"
+        valid_to: null
+  - id: "PER:TRINH_VAN_QUYET"
+    canonical_name: "Trịnh Văn Quyết"
+    aliases: ["Trịnh Văn Quyết"]
+    roles:
+      - entity_id: "TICKER:FLC"
+        role: "Chairman"
+        valid_from: "2011-01-01"
+        valid_to: "2022-03-29"
+
+subsidiaries:
+  - id: "SUB:THEP_DUNG_QUAT"
+    canonical_name: "Gang thép Hòa Phát Dung Quất"
+    aliases: ["Gang thép Hòa Phát Dung Quất", "Thép Hòa Phát Dung Quất", "Hòa Phát Dung Quất"]
+    parent_entity_id: "TICKER:HPG"
+    equity_pct: 100.0
+  - id: "SUB:BACH_HOA_XANH"
+    canonical_name: "Bách Hóa Xanh"
+    aliases: ["Bách Hóa Xanh", "Bach Hoa Xanh", "BHX"]
+    parent_entity_id: "TICKER:MWG"
+    equity_pct: 95.0
+  - id: "SUB:DIEN_MAY_XANH"
+    canonical_name: "Điện Máy Xanh"
+    aliases: ["Điện Máy Xanh", "Dien May Xanh", "An Khang", "EraBlue"]
+    parent_entity_id: "TICKER:MWG"
+    equity_pct: 100.0
+  - id: "SUB:WINCOMMERCE"
+    canonical_name: "WinCommerce"
+    aliases: ["WinCommerce", "WinMart", "WinMart+", "Masan Consumer", "Phúc Long", "MEATDeli", "Masan High-Tech Materials"]
+    parent_entity_id: "TICKER:MSN"
+    equity_pct: 85.0
+  - id: "SUB:VINFAST"
+    canonical_name: "VinFast"
+    aliases: ["VinFast", "VinFast Auto", "Vinpearl", "Xanh SM", "GSM", "Vinschool", "Vinmec"]
+    parent_entity_id: "TICKER:VIC"
+    equity_pct: 51.0
+  - id: "SUB:FE_CREDIT"
+    canonical_name: "FE Credit"
+    aliases: ["FE Credit", "FE CREDIT", "VPBankS", "Chứng khoán VPBank"]
+    parent_entity_id: "TICKER:VPB"
+    equity_pct: 50.0
+  - id: "SUB:LONG_CHAU"
+    canonical_name: "Nhà thuốc Long Châu"
+    aliases: ["Nhà thuốc Long Châu", "FPT Long Châu", "Long Châu"]
+    parent_entity_id: "TICKER:FRT"
+    equity_pct: 85.0
+  - id: "SUB:BECAMEX_TOKYU"
+    canonical_name: "Becamex Tokyu"
+    aliases: ["Becamex Tokyu", "VSIP"]
+    parent_entity_id: "TICKER:BCM"
+    equity_pct: 49.0
+
+projects:
+  - id: "PRJ:DUNG_QUAT_2"
+    canonical_name: "Dự án Dung Quất 2"
+    aliases: ["Dự án Dung Quất 2", "Khu liên hợp Dung Quất 2", "Dung Quất 2"]
+    stakeholders:
+      - entity_id: "TICKER:HPG"
+        role: "investor"
+  - id: "PRJ:SAN_BAY_LONG_THANH"
+    canonical_name: "Sân bay Long Thành"
+    aliases: ["Sân bay Long Thành", "Cảng hàng không quốc tế Long Thành"]
+    stakeholders:
+      - entity_id: "TICKER:ACV"
+        role: "investor"
+      - entity_id: "TICKER:VCG"
+        role: "contractor"
+      - entity_id: "TICKER:CTD"
+        role: "contractor"
+      - entity_id: "TICKER:HHV"
+        role: "contractor"
+  - id: "PRJ:LO_B_O_MON"
+    canonical_name: "Dự án Lô B - Ô Môn"
+    aliases: ["Dự án Lô B - Ô Môn", "Lô B - Ô Môn", "chuỗi dự án khí điện Lô B"]
+    stakeholders:
+      - entity_id: "TICKER:PVS"
+        role: "contractor"
+      - entity_id: "TICKER:PVD"
+        role: "contractor"
+      - entity_id: "TICKER:GAS"
+        role: "investor"
+  - id: "PRJ:NHON_TRACH_3_4"
+    canonical_name: "Nhà máy điện Nhơn Trạch 3 và 4"
+    aliases: ["Nhà máy điện Nhơn Trạch 3 và 4", "Nhơn Trạch 3 và 4", "Điện khí Nhơn Trạch 3"]
+    stakeholders:
+      - entity_id: "TICKER:POW"
+        role: "investor"
+  - id: "PRJ:CANG_GEMALINK"
+    canonical_name: "Cảng Gemalink"
+    aliases: ["Cảng Gemalink", "Gemalink"]
+    stakeholders:
+      - entity_id: "TICKER:GMD"
+        role: "investor"
+  - id: "PRJ:VINHOMES_GLOBAL_GATE"
+    canonical_name: "Vinhomes Global Gate"
+    aliases: ["Vinhomes Global Gate", "Vinhomes Cổ Loa", "Vinhomes Vũ Yên", "Vinhomes Cần Giờ"]
+    stakeholders:
+      - entity_id: "TICKER:VHM"
+        role: "investor"
+
+value_chain_edges:
+  - trigger_id: "MACRO_THEME:THUE_THUONG_MAI"
+    trigger_aliases: ["thuế chống bán phá giá", "thuế tự vệ", "thuế quan thép", "HRC"]
+    impacts:
+      - entity_id: "TICKER:HPG"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Nhà sản xuất HRC nội địa hưởng lợi trực tiếp khi áp thuế chống bán phá giá thép nhập khẩu."
+      - entity_id: "TICKER:HSG"
+        elasticity_sign: -1
+        sensitivity: "medium"
+        mechanism: "Doanh nghiệp tôn mạ chịu áp lực chi phí đầu vào HRC nội địa tăng."
+      - entity_id: "TICKER:NKG"
+        elasticity_sign: -1
+        sensitivity: "medium"
+        mechanism: "Doanh nghiệp tôn mạ xuất khẩu đối mặt rào cản phòng vệ thương mại và giá HRC đầu vào."
+  - trigger_id: "ASSET_CLASS:DAU_THO"
+    trigger_aliases: ["giá dầu", "dầu thô", "dầu Brent", "dầu WTI"]
+    impacts:
+      - entity_id: "TICKER:PVD"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Giá dầu neo cao thúc đẩy nhu cầu thuê giàn khoan và đơn giá dịch vụ thượng nguồn."
+      - entity_id: "TICKER:PVS"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Hưởng lợi từ các hợp đồng EPC dầu khí thượng nguồn khi giá dầu tăng."
+      - entity_id: "TICKER:GAS"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Giá bán khí khô và LPG neo theo giá dầu FO thế giới."
+      - entity_id: "TICKER:BSR"
+        elasticity_sign: 1
+        sensitivity: "medium"
+        mechanism: "Crack spread lọc dầu và giá trị hàng tồn kho cải thiện theo đà tăng giá dầu."
+      - entity_id: "TICKER:HVN"
+        elasticity_sign: -1
+        sensitivity: "high"
+        mechanism: "Nhiên liệu bay Jet A1 chiếm 30-35% chi phí vận hành hàng không."
+      - entity_id: "TICKER:VJC"
+        elasticity_sign: -1
+        sensitivity: "high"
+        mechanism: "Chi phí nhiên liệu bay tăng làm thu hẹp biên lợi nhuận gộp vận tải hành khách."
+  - trigger_id: "MACRO_THEME:TY_GIA"
+    trigger_aliases: ["tỷ giá", "USD/VND", "DXY", "đồng USD tăng"]
+    impacts:
+      - entity_id: "TICKER:FPT"
+        elasticity_sign: 1
+        sensitivity: "medium"
+        mechanism: "Doanh thu xuất khẩu phần mềm thu bằng USD và JPY hưởng lợi khi tỷ giá tăng."
+      - entity_id: "TICKER:VHC"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Doanh nghiệp xuất khẩu thủy sản thu ròng USD hưởng lợi tỷ giá."
+      - entity_id: "TICKER:HVN"
+        elasticity_sign: -1
+        sensitivity: "high"
+        mechanism: "Chịu lỗ chênh lệch tỷ giá do dư nợ vay và chi phí thuê tàu bay định danh bằng USD."
+      - entity_id: "TICKER:POW"
+        elasticity_sign: -1
+        sensitivity: "medium"
+        mechanism: "Áp lực đánh giá lại các khoản vay ngoại tệ tài trợ dự án điện khí."
+  - trigger_id: "MACRO_THEME:DAU_TU_CONG"
+    trigger_aliases: ["đầu tư công", "giải ngân đầu tư công", "cao tốc Bắc - Nam"]
+    impacts:
+      - entity_id: "TICKER:HHV"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Backlog xây lắp hạ tầng giao thông và doanh thu BOT tăng theo tiến độ đầu tư công."
+      - entity_id: "TICKER:VCG"
+        elasticity_sign: 1
+        sensitivity: "high"
+        mechanism: "Trúng thầu các gói xây lắp sân bay và cao tốc trọng điểm quốc gia."
+      - entity_id: "TICKER:HPG"
+        elasticity_sign: 1
+        sensitivity: "medium"
+        mechanism: "Sản lượng tiêu thụ thép xây dựng phục hồi nhờ các dự án hạ tầng công."
+  - trigger_id: "MACRO_THEME:LAI_SUAT"
+    trigger_aliases: ["lãi suất", "lãi suất điều hành", "tăng lãi suất"]
+    impacts:
+      - entity_id: "TICKER:NVL"
+        elasticity_sign: -1
+        sensitivity: "high"
+        mechanism: "Đòn bẩy nợ vay lớn chịu áp lực chi phí lãi vay và thanh khoản tái cơ cấu."
+      - entity_id: "TICKER:PDR"
+        elasticity_sign: -1
+        sensitivity: "medium"
+        mechanism: "Chi phí vốn vay bất động sản và tâm lý người mua nhà nhạy cảm với mặt bằng lãi suất."

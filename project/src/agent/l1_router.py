@@ -73,7 +73,6 @@ def build_l1_task_packet(article: dict, code_first: dict) -> dict:
                 "entities": "data/entities/entities.json",
                 "taxonomy": "data/entities/taxonomy.json",
             },
-            # kết quả code-first để TRA SOÁT: xác nhận / sửa / bổ sung entity bị bỏ sót
             "code_first": {
                 "route": code_first.get("route"),
                 "relevance": code_first.get("relevance"),
@@ -113,9 +112,7 @@ def write_l1_packet(packet: dict, base_dir: str = "data/agent_tasks/l1") -> str:
     os.makedirs(base_dir, exist_ok=True)
     target_path = os.path.join(base_dir, f"{packet['article_id']}.task.json")
     final_path, _ = safe_json_dump(packet, target_path, indent=2)
-    return to_project_relative(final_path)      # tuong doi -> chay duoc tren ca 2 may
-
-
+    return to_project_relative(final_path)
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +137,7 @@ def build_code_first_output(rec: dict, article_id: str) -> dict:
     for d in rec.get("entities") or []:
         surface = d.get("surface")
         if not surface or surface not in title:
-            continue          # khong ground duoc vao title thi bo, dung de DoD truot ca ban ghi
+            continue
         ents.append({
             "surface": surface,
             "entity_id": d["entity_id"],
@@ -166,43 +163,62 @@ def build_code_first_output(rec: dict, article_id: str) -> dict:
         },
     }
 
+
 # ---------------------------------------------------------------------------
-# DoD — gác output agent L1 (checklist machine-checkable)
+# DoD — gác output agent L1 (checklist machine-checkable, hỗ trợ đa phạm vi ADR 0024)
 # ---------------------------------------------------------------------------
-def check_l1_dod(output: dict, title: str, registry=None) -> tuple[bool, list[str]]:
-    """Kiểm tra điều kiện nghiệm thu DoD đối với kết quả nhận diện L1.
+def check_l1_dod(
+    output: dict,
+    title: str,
+    registry=None,
+    *,
+    body_text: str = "",
+) -> tuple[bool, list[str]]:
+    """Kiểm tra điều kiện nghiệm thu DoD đối với kết quả nhận diện L1 (hỗ trợ đa phạm vi ADR 0024).
 
     Args:
         output: Dữ liệu kết quả đầu ra cần kiểm định.
         title: Tiêu đề bài viết dùng để đối soát trích dẫn.
         registry: Sổ đăng ký thực thể EntityRegistry tùy chọn để kiểm tra ID.
+        body_text: Nội dung thân bài tùy chọn dùng đối soát thực thể có source='body'.
 
     Returns:
         Tuple gồm trạng thái đạt chuẩn (True/False) và danh sách lý do vi phạm nếu có.
     """
-
     reasons: list[str] = []
 
     ok, errs = schema_validate(output, L1_OUTPUT_SCHEMA)
     if not ok:
         reasons.append(f"schema_invalid: {errs[:2]}")
-        return False, reasons  # sai schema thì các check sau vô nghĩa
+        return False, reasons
 
     recognized = output.get("recognized")
     ents = output.get("entities") or []
     cites = output.get("citations") or []
 
-    # grounding: surface & citation ⊂ title
     for i, e in enumerate(ents):
-        s = (e or {}).get("surface", "")
-        if not s or s not in title:
-            reasons.append(f"entities[{i}].surface không phải chuỗi con của title")
+        e_dict = e or {}
+        s = e_dict.get("surface", "")
+        src = e_dict.get("source", "title")
+        method = e_dict.get("method", "")
+        via_kg = e_dict.get("via_kg")
+        if src in ("inferred", "kg") or method in ("kg_1hop", "kg_2hop") or via_kg:
+            if not s or not str(s).strip():
+                reasons.append(f"entities[{i}].surface rỗng cho thực thể {src}")
+        elif src == "body":
+            if not s or not str(s).strip():
+                reasons.append(f"entities[{i}].surface rỗng cho thực thể thân bài")
+            elif body_text and (s not in body_text and s not in title):
+                reasons.append(f"entities[{i}].surface không phải chuỗi con của thân bài hoặc title")
+        else:
+            if not s or s not in title:
+                reasons.append(f"entities[{i}].surface không phải chuỗi con của title")
+
     for i, c in enumerate(cites):
         span = (c or {}).get("source_span", "")
         if not span or span not in title:
             reasons.append(f"citations[{i}].source_span không phải chuỗi con của title")
 
-    # nhất quán recognized <-> entities/citations
     if recognized and (len(ents) < 1 or len(cites) < 1):
         reasons.append("recognized=true nhưng thiếu entities/citations")
     if not recognized:
@@ -212,19 +228,16 @@ def check_l1_dod(output: dict, title: str, registry=None) -> tuple[bool, list[st
         if any(cats.get(k) == "done" for k in _CATEGORY_KEYS):
             reasons.append("recognized=false nhưng có category='done'")
 
-    # category 'done' phải có entity in_list thuộc nhóm đó
     cats = output.get("categories") or {}
-    # type_group -> TYPE_GROUP (module level, dung chung voi bo vat chat hoa code-first)
     done_groups = {g for g, v in cats.items() if v == "done"}
     have_groups = {TYPE_GROUP.get(e.get("type")) for e in ents if e.get("in_list")}
     for g in done_groups - have_groups:
         reasons.append(f"categories.{g}='done' nhưng không có entity in_list thuộc nhóm")
 
-    # entity_id phai co that trong registry (chan id sai dang / bia)
     if registry is None:
         try:
             registry = load_registry()
-        except Exception:                      # thieu entities.json -> bo qua check nay
+        except Exception:
             registry = None
     if registry is not None:
         for i, e in enumerate(ents):
@@ -242,4 +255,3 @@ def check_l1_dod(output: dict, title: str, registry=None) -> tuple[bool, list[st
             reasons.append(f"processing_metadata.{k} missing")
 
     return (not reasons), reasons
-

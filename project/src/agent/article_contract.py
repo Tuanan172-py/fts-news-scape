@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +25,20 @@ SCHEMA = _load_schema()
 _REC = SCHEMA["$defs"]["record"]["properties"]
 
 REQUIRED_KEYS = tuple(SCHEMA["$defs"]["record"]["required"])
+OPTIONAL_KEYS = ("ek", "hz", "qf")
+ALLOWED_KEYS = frozenset(REQUIRED_KEYS) | frozenset(OPTIONAL_KEYS)
+
 GROUP_CODES = tuple(_REC["e"]["items"]["prefixItems"][1]["enum"])
+ROLE_CODES = tuple(_REC["e"]["items"]["prefixItems"][2]["enum"])
+ENTITY_POLARITY_CODES = tuple(_REC["e"]["items"]["prefixItems"][3]["enum"])
+
 SENTIMENT_CODES = tuple(_REC["sn"]["enum"])
 TIME_CODES = tuple(_REC["ts"]["enum"])
+EVENT_KIND_CODES = tuple(_REC["ek"]["enum"])
+HORIZON_CODES = tuple(_REC["hz"]["enum"])
+QF_METRIC_CODES = tuple(_REC["qf"]["items"]["prefixItems"][1]["enum"])
+QF_MAX = int(_REC["qf"]["maxItems"])
+
 K_MIN, K_MAX = _REC["k"]["minItems"], _REC["k"]["maxItems"]
 C_MIN, C_MAX = _REC["c"]["minItems"], _REC["c"]["maxItems"]
 IM_MIN_CHARS = _REC["im"]["minLength"]
@@ -41,12 +53,124 @@ MAX_SUMMARY_SENTENCES = 3
 SENTIMENT_MAP = {"pos": "positive", "neg": "negative", "neu": "neutral"}
 TIME_MAP = {"urg": "urgent", "today": "today", "week": "this_week",
             "month": "this_month", "arch": "archive"}
+ROLE_MAP = {"P": "primary", "M": "mentioned", "PRIMARY": "primary", "MENTIONED": "mentioned"}
+ENTITY_POLARITY_MAP = {
+    "+": "positive", "-": "negative", "0": "neutral",
+    "pos": "positive", "neg": "negative", "neu": "neutral",
+    "positive": "positive", "negative": "negative", "neutral": "neutral",
+}
+POLARITY_NORMALIZE = {
+    "+": "+", "-": "-", "0": "0",
+    "pos": "+", "neg": "-", "neu": "0",
+    "positive": "+", "negative": "-", "neutral": "0",
+}
+
+EK_WEIGHTS: dict[str, float] = {
+    "EARN": 0.85,
+    "DIV_CAP": 0.80,
+    "MA_OWN": 0.85,
+    "OPS_PROJ": 0.75,
+    "DEBT_CRED": 0.80,
+    "REG_LEGAL": 0.90,
+    "MGMT_GOV": 0.65,
+    "MACRO_POL": 0.80,
+    "ANALYST_REC": 0.55,
+    "MKT_FLOW": 0.25,
+    "PR_CSR": 0.05,
+    "OTHER": 0.20,
+}
+TS_WEIGHTS: dict[str, float] = {
+    "urg": 1.00, "urgent": 1.00,
+    "today": 0.85,
+    "week": 0.55, "this_week": 0.55,
+    "month": 0.35, "this_month": 0.35,
+    "arch": 0.15, "archive": 0.15,
+}
 
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+(?=[A-ZÀ-ỸĐ])")
 _VIETNAMESE_DIACRITICS_RE = re.compile(
     r"[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]",
     re.IGNORECASE,
 )
+_NUMERIC_VALUE_RE = re.compile(r"([+-]?\d+(?:[.,]\d+)*)")
+
+
+def parse_vn_numeric_value(span: str) -> float | None:
+    """Chuyển đổi chuỗi số liệu tài chính tiếng Việt sang giá trị số thực chuẩn hóa.
+
+    Args:
+        span: Chuỗi số liệu nguyên văn (ví dụ: '3.200 tỷ đồng', '14,1%', '1.500 đồng/cp').
+
+    Returns:
+        Giá trị số thực đã nhân hệ số đơn vị (tỷ = 1e9, triệu = 1e6, nghìn = 1e3) hoặc None.
+    """
+    raw = (span or "").strip()
+    if not raw:
+        return None
+    m = _NUMERIC_VALUE_RE.search(raw)
+    if not m:
+        return None
+    num_tok = m.group(1)
+    if "." in num_tok and "," in num_tok:
+        norm_tok = num_tok.replace(".", "").replace(",", ".")
+    elif "." in num_tok:
+        parts = num_tok.lstrip("+-").split(".")
+        if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
+            norm_tok = num_tok.replace(".", "")
+        else:
+            norm_tok = num_tok
+    elif "," in num_tok:
+        norm_tok = num_tok.replace(",", ".")
+    else:
+        norm_tok = num_tok
+    try:
+        val = float(norm_tok)
+    except ValueError:
+        return None
+    lower = raw.lower()
+    if "nghìn tỷ" in lower or "ngàn tỷ" in lower:
+        val *= 1e12
+    elif "tỷ" in lower:
+        val *= 1e9
+    elif "triệu" in lower:
+        val *= 1e6
+    elif "nghìn" in lower or "ngàn" in lower:
+        val *= 1e3
+    return round(val, 4)
+
+
+def compute_catalyst_score(
+    record: dict,
+    *,
+    n_sources: int = 1,
+    has_primary_entity: bool = True,
+) -> float:
+    """Tính điểm chất xúc tác định giá tất định (0 token) từ phân loại sự kiện và số liệu.
+
+    Args:
+        record: Bản ghi gọn hoặc bản ghi mở rộng chứa thông tin sự kiện.
+        n_sources: Số nguồn báo độc lập cùng đưa tin về câu chuyện.
+        has_primary_entity: Cờ xác nhận bài viết có thực thể đóng vai trò chính.
+
+    Returns:
+        Điểm chất xúc tác trong đoạn [0.0, 1.0]; tin PR_CSR luôn bị chặn trần <= 0.15.
+    """
+    ek = str(record.get("ek") or record.get("event_kind") or "OTHER").strip().upper()
+    ts = str(record.get("ts") or record.get("time_sensitivity") or "week").strip().lower()
+    qf = record.get("qf") if "qf" in record else record.get("quant_facts")
+    has_qf = bool(qf)
+
+    ek_w = EK_WEIGHTS.get(ek, 0.45)
+    ts_w = TS_WEIGHTS.get(ts, 0.55)
+    spread_bonus = 0.10 * min(1.0, math.log(max(1, int(n_sources))) / math.log(6))
+    qf_bonus = 0.15 if has_qf else 0.0
+    prim_bonus = 0.05 if has_primary_entity else 0.0
+
+    if ek == "PR_CSR":
+        return round(min(0.15, ek_w * ts_w + spread_bonus * 0.5), 3)
+
+    raw_score = ek_w * ts_w + qf_bonus + spread_bonus + prim_bonus
+    return round(max(0.0, min(1.0, raw_score)), 3)
 
 
 def has_vietnamese_diacritics(text: str) -> bool:
@@ -63,10 +187,6 @@ def has_vietnamese_diacritics(text: str) -> bool:
 
 def unwrap_tool_envelope(text: str) -> str:
     """Bóc lớp vỏ kết quả công cụ của DSH để lấy đúng phần văn bản mô hình trả về.
-
-    Công cụ gọi agent của DSH trả về `{"kind":..., "runId":..., "output":[{"type":
-    "text","text":"..."}]}`. Ghi nguyên đối tượng ấy ra đĩa thì bộ bóc bản ghi đọc
-    nhầm lớp vỏ thành một bản ghi rác có hai trường `type` và `text`.
 
     Args:
         text: Nội dung thô của tệp đầu ra.
@@ -138,10 +258,6 @@ def transport_flags(text: str) -> dict[str, int]:
 def salvage_records(text: str) -> tuple[list[dict], int]:
     """Bóc các bản ghi khỏi đầu ra của mô hình, chịu được đầu ra hỏng.
 
-    Đầu ra có thể cụt vì chạm trần token, có thể kèm lời dẫn hoặc rào mã. Hàm cứu
-    từng phần tử thay vì phân tích cú pháp một lần rồi bỏ cuộc. Hàm chỉ bóc vỏ và
-    tách bản ghi, không kiểm nội dung.
-
     Args:
         text: Nội dung thô do mô hình trả về.
 
@@ -208,8 +324,7 @@ class BatchResult:
 
     Attributes:
         records: Bản ghi hợp lệ đã chuẩn hoá, khoá là chỉ số bài.
-        errors: Mã lỗi của từng bài bị từ chối, khoá là chỉ số bài. Bài bị từ chối
-            không có bản ghi và đi vào vòng vá.
+        errors: Mã lỗi của từng bài bị từ chối, khoá là chỉ số bài.
         counters: Bộ đếm vỏ truyền tải, phần tử hỏng, chuẩn hoá cơ học và cảnh báo.
     """
 
@@ -245,16 +360,13 @@ def _is_int(value: Any) -> bool:
 def validate_record(rec: dict, paragraphs: list[str],
                     counters: dict[str, int] | None = None,
                     title: str = "") -> tuple[dict | None, list[str]]:
-    """Kiểm một bản ghi gọn và chuẩn hoá về dạng chuẩn.
-
-    Chỉ có hai phép chuẩn hoá cơ học: bỏ cặp thực thể và chỉ số `c` trùng, sắp `c`
-    tăng dần và `e` theo (thứ tự nhóm, chuỗi). Mọi sai lệch khác bị từ chối kèm mã lỗi.
+    """Kiểm một bản ghi gọn và chuẩn hoá về dạng chuẩn (hỗ trợ cả v2 2-tuple và v3 4-tuple/ek/hz/qf).
 
     Args:
         rec: Bản ghi do mô hình phát.
         paragraphs: Các đoạn `p` của bài trong packet.
         counters: Bộ đếm cộng dồn cho chuẩn hoá và cảnh báo.
-        title: Tiêu đề bài, dùng kiểm bảo toàn dấu tiếng Việt.
+        title: Tiêu đề bài, dùng kiểm bảo toàn dấu tiếng Việt và đối chiếu qf tiêu đề.
 
     Returns:
         Cặp (bản ghi chuẩn hoá hoặc None, danh sách mã lỗi). Danh sách rỗng khi hợp lệ.
@@ -263,7 +375,7 @@ def validate_record(rec: dict, paragraphs: list[str],
     errs: list[str] = []
 
     for key in rec:
-        if key not in REQUIRED_KEYS:
+        if key not in ALLOWED_KEYS:
             errs.append(f"unknown_key:{key}")
     for key in REQUIRED_KEYS:
         if key not in rec:
@@ -277,7 +389,7 @@ def validate_record(rec: dict, paragraphs: list[str],
         errs.append("type:e")
     else:
         for pair in rec["e"]:
-            if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+            if (not isinstance(pair, (list, tuple)) or len(pair) not in (2, 4)
                     or not all(isinstance(x, str) for x in pair) or not pair[0].strip()):
                 errs.append("shape:e")
                 break
@@ -285,12 +397,24 @@ def validate_record(rec: dict, paragraphs: list[str],
             if pair[1] != group or group not in GROUP_CODES:
                 errs.append(f"enum:e.group:{pair[1]}")
                 break
+            if len(pair) == 4:
+                role_raw = pair[2].strip().upper()
+                if role_raw not in ROLE_CODES:
+                    errs.append(f"enum:e.role:{pair[2]}")
+                    break
+                pol_raw = pair[3].strip().lower()
+                if pol_raw not in POLARITY_NORMALIZE:
+                    errs.append(f"enum:e.polarity:{pair[3]}")
+                    break
+                entry = [surface, group, role_raw, POLARITY_NORMALIZE[pol_raw]]
+            else:
+                entry = [surface, group]
             key = (surface.lower(), group)
             if key in seen:
                 cnt["dedup_entity"] = cnt.get("dedup_entity", 0) + 1
                 continue
             seen.add(key)
-            entities.append([surface, group])
+            entities.append(entry)
         entities.sort(key=lambda p: (GROUP_CODES.index(p[1]), p[0]))
 
     summary = rec["s"]
@@ -334,6 +458,51 @@ def validate_record(rec: dict, paragraphs: list[str],
             if not need <= len(cited) <= C_MAX:
                 errs.append(f"count:c:{len(cited)}")
 
+    ek_val: str | None = None
+    if "ek" in rec and rec["ek"] is not None:
+        if not isinstance(rec["ek"], str) or rec["ek"] not in EVENT_KIND_CODES:
+            errs.append(f"enum:ek:{rec['ek']!r}")
+        else:
+            ek_val = rec["ek"]
+
+    hz_val: str | None = None
+    if "hz" in rec and rec["hz"] is not None:
+        if not isinstance(rec["hz"], str) or rec["hz"] not in HORIZON_CODES:
+            errs.append(f"enum:hz:{rec['hz']!r}")
+        else:
+            hz_val = rec["hz"]
+
+    qf_clean: list[list[Any]] | None = None
+    if "qf" in rec and rec["qf"] is not None:
+        raw_qf = rec["qf"]
+        if not isinstance(raw_qf, list):
+            errs.append("type:qf")
+        elif len(raw_qf) > QF_MAX:
+            errs.append(f"count:qf:{len(raw_qf)}")
+        else:
+            qf_clean = []
+            for item in raw_qf:
+                if (not isinstance(item, (list, tuple)) or len(item) != 4
+                        or not _is_int(item[0]) or not isinstance(item[1], str)
+                        or not isinstance(item[2], str) or not item[2].strip()
+                        or not isinstance(item[3], str)):
+                    errs.append("shape:qf")
+                    break
+                p_idx, metric_raw, span_raw, delta_raw = item[0], item[1].strip().upper(), item[2].strip(), item[3].strip()
+                if metric_raw not in QF_METRIC_CODES:
+                    errs.append(f"enum:qf.metric:{item[1]}")
+                    break
+                if p_idx == -1:
+                    target_text: str | None = title or ""
+                elif 0 <= p_idx < len(paragraphs):
+                    target_text = paragraphs[p_idx] or ""
+                else:
+                    target_text = None
+                if target_text is not None and (span_raw in target_text or (p_idx == -1 and not title)):
+                    qf_clean.append([p_idx, metric_raw, span_raw, delta_raw])
+                else:
+                    cnt["dropped_ungrounded_qf"] = cnt.get("dropped_ungrounded_qf", 0) + 1
+
     if not errs and (has_vietnamese_diacritics(title)
                      or any(has_vietnamese_diacritics(p) for p in paragraphs[:3])):
         if not has_vietnamese_diacritics(summary) and not has_vietnamese_diacritics(implication):
@@ -341,7 +510,7 @@ def validate_record(rec: dict, paragraphs: list[str],
 
     if errs:
         return None, errs
-    return {
+    out_rec: dict[str, Any] = {
         "i": rec["i"],
         "e": entities,
         "s": summary.strip(),
@@ -350,7 +519,14 @@ def validate_record(rec: dict, paragraphs: list[str],
         "sn": rec["sn"],
         "ts": rec["ts"],
         "c": cited,
-    }, []
+    }
+    if ek_val is not None:
+        out_rec["ek"] = ek_val
+    if hz_val is not None:
+        out_rec["hz"] = hz_val
+    if qf_clean is not None:
+        out_rec["qf"] = qf_clean
+    return out_rec, []
 
 
 def parse_and_validate(text: str, packet: dict) -> BatchResult:
@@ -390,7 +566,7 @@ def parse_and_validate(text: str, packet: dict) -> BatchResult:
             continue
         seen_ids.add(rid)
         clean, errs = validate_record(rec, articles[rid].get("p") or [], cnt,
-                                     articles[rid].get("t") or "")
+                                      articles[rid].get("t") or "")
         if errs:
             result.errors[rid] = errs
         else:
@@ -434,9 +610,6 @@ def result_meta(result: BatchResult) -> dict[str, Any]:
 
 def build_user_message(task_text: str) -> str:
     """Dựng tin nhắn người dùng gửi cho mọi provider từ nội dung tệp packet.
-
-    Mọi provider nhận đúng byte của tệp packet, không thêm tiêu đề và không đóng
-    gói lại, để cùng một bài luôn đi vào mô hình theo cùng một dạng.
 
     Args:
         task_text: Nội dung nguyên văn của tệp `.task.json`.

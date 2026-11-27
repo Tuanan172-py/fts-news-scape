@@ -259,6 +259,9 @@ class WaveSteps:
     def _preflight_checks(self, spec: WaveSpec, parent: str | None) -> tuple[bool, str, bool]:
         if self.stop_requested(spec.wave_id):
             return False, "Có cờ dừng AGY_STOP hoặc lệnh huỷ đợt.", False
+        stale_min = float(self.cfg.get("wave", {}).get("stale_wave_release_minutes", 60) or 0)
+        if stale_min > 0:
+            self.store.release_stale_waves(stale_min)
         allowed, state = self.breakers.allow(spec.provider)
         if not allowed:
             return False, (f"Breaker {spec.provider} đang OPEN ({state.reason}), "
@@ -484,6 +487,24 @@ class WaveSteps:
                             level=level, actor="wave", wave_id=spec.wave_id, step="deliver",
                             data={"rc": res.returncode, "outcome": res.outcome,
                                   "tail": res.tail[-1500:] if not res.ok else None})
+            if res.ok and "[FILE_LOCK_WARNING]" in (res.tail or ""):
+                self.store.emit(
+                    "wave.deliver_locked",
+                    f"{spec.wave_id}: tệp Excel đang mở, đã ghi bản sao snapshot",
+                    level="warn", actor="wave", wave_id=spec.wave_id, step="deliver",
+                    data={"tail": (res.tail or "")[-1000:]},
+                )
+                self.store.alert(
+                    "warn",
+                    alert_card(
+                        "warn",
+                        f"Đợt {spec.wave_id}: tệp Excel đang mở khi giao hàng",
+                        "đã ghi bản sao snapshot, tệp chính chưa cập nhật",
+                        f"đóng Excel rồi chạy write_user_output.py --date {spec.target_date}",
+                        f"/log 10 {spec.wave_id}",
+                    ),
+                    dedup_key=f"deliver_lock:{spec.wave_id}",
+                )
             return res.ok
 
     def finalize(self, spec: WaveSpec, status: str, reason: str, *,

@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 
 from src.agent.pruner import is_boilerplate_paragraph
+from src.pipeline.silver_builder import TableDistiller
 
 # Quy đổi ký tự sang token cho tiếng Việt. Đo trên kho bài thật của dự án.
 CHARS_PER_TOKEN = 3
@@ -51,7 +52,8 @@ _QUANT_RE = re.compile(
     r"|\d+(?:[.,]\d+)?\s*(?:tỷ|triệu|nghìn|ngàn)\s*(?:đồng|usd|vnd)?"
     r"|\d+(?:[.,]\d+)?\s*(?:usd|vnd|đồng)"
     r"|lợi\s*nhuận|doanh\s*thu|biên\s*lợi\s*nhuận|kqkd|nợ\s*xấu|cổ\s*tức"
-    r"|tăng\s*trưởng|thị\s*giá|vốn\s*hóa|eps|roe)",
+    r"|tăng\s*trưởng|thị\s*giá|vốn\s*hóa|eps|roe"
+    r"|\[BẢNG(?:\s+PDF|\s+XLSX)?\s*:|\[TRÍCH\s+ĐÍNH\s+KÈM\s+PDF|\[BIỂU\s+)",
     re.IGNORECASE,
 )
 

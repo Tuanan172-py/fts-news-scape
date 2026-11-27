@@ -9,6 +9,29 @@ from pathlib import Path
 
 from src.ops.store import VN_TZ, now_vn, parse_iso
 
+_TIER_CTX: tuple | None = None
+
+
+def _tier_context():
+    """Tải và lưu bộ đệm danh mục thực thể phục vụ phân tầng ưu tiên Tier-1.
+
+    Returns:
+        Bộ bốn (tier_of_fn, reg, watched, industries), hoặc None khi không nạp được.
+    """
+    global _TIER_CTX
+    if _TIER_CTX is not None:
+        return _TIER_CTX
+    try:
+        from scripts.article_pack import tier_of, watchlist_universe
+        from src.agent.entities import load_registry
+
+        reg = load_registry()
+        watched, industries = watchlist_universe(reg)
+        _TIER_CTX = (tier_of, reg, watched, industries)
+        return _TIER_CTX
+    except Exception:  # noqa: BLE001 — môi trường kiểm thử tối giản không có danh mục
+        return None
+
 
 @dataclass
 class SensorReading:
@@ -18,11 +41,13 @@ class SensorReading:
         per_date: Số bài chờ theo ngày xuất bản, cũ trước.
         oldest_fetched_at: Thời điểm cào của bài chờ lâu nhất.
         backlog_all: Tổng bài chờ mọi ngày (chỉ để báo cáo).
+        tier1_per_date: Số bài chờ thuộc tầng ưu tiên Tier-1 theo ngày xuất bản.
     """
 
     per_date: list[tuple[str, int]] = field(default_factory=list)
     oldest_fetched_at: datetime | None = None
     backlog_all: int | None = None
+    tier1_per_date: list[tuple[str, int]] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -30,12 +55,28 @@ class SensorReading:
         return sum(n for _, n in self.per_date)
 
     @property
+    def tier1_total(self) -> int:
+        """Tổng số bài chờ thuộc tầng ưu tiên Tier-1 trong phạm vi theo dõi."""
+        return sum(n for _, n in self.tier1_per_date)
+
+    @property
     def target_date(self) -> str | None:
-        """Ngày cũ nhất còn bài chờ, là ngày đợt kế tiếp sẽ lấy bài."""
-        for d, n in self.per_date:
-            if n > 0:
+        """Chọn ngày mục tiêu cho đợt kế tiếp, chống đói tin mới trong ngày.
+
+        Returns:
+            Chuỗi ngày YYYY-MM-DD hoặc None khi không có bài chờ.
+        """
+        for d, n_t1 in reversed(self.tier1_per_date):
+            if n_t1 > 0:
                 return d
-        return None
+        non_empty = [(d, n) for d, n in self.per_date if n > 0]
+        if not non_empty:
+            return None
+        if non_empty[0][1] < 25:
+            for d, n in reversed(non_empty[1:]):
+                if n >= 25:
+                    return d
+        return non_empty[0][0]
 
     def oldest_age_minutes(self, now: datetime | None = None) -> float | None:
         """Tính tuổi của bài chờ lâu nhất.
@@ -92,10 +133,25 @@ def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = No
     conn.row_factory = sqlite3.Row
     try:
         oldest: datetime | None = None
+        t_ctx = None
         for d in scope_dates(lookback_days, now):
             rows = load_candidates(conn, date=d, limit=1_000_000, only_pending=True,
                                    exclude=exclude, with_content=False)
             reading.per_date.append((d, len(rows)))
+            n_t1 = 0
+            if rows:
+                if t_ctx is None:
+                    t_ctx = _tier_context()
+                if t_ctx is not None:
+                    tier_of_fn, reg, watched, industries = t_ctx
+                    for r in rows:
+                        try:
+                            title = r["title"] or ""
+                        except (IndexError, KeyError, TypeError):
+                            title = ""
+                        if tier_of_fn(title, reg, watched, industries)[0] == 1:
+                            n_t1 += 1
+            reading.tier1_per_date.append((d, n_t1))
             ids = [r["article_id"] for r in rows]
             for i in range(0, len(ids), 500):
                 chunk = ids[i:i + 500]
@@ -175,6 +231,13 @@ def decide(reading: SensorReading, cfg: dict, *, now: datetime | None = None,
     threshold = int(cfg.get("threshold", 100))
     if n >= threshold:
         return True, "T1", f"Đủ ngưỡng khối lượng ({n} ≥ {threshold} bài)."
+    express_windows = cfg.get("express_windows") or ["08:30-11:30", "13:00-15:15"]
+    express_min = int(cfg.get("express_tier1_threshold", 1))
+    exp_win = in_windows(now, express_windows)
+    if exp_win and reading.tier1_total >= express_min:
+        return (True, "T0",
+                f"Tin ưu tiên Tier-1 trong giờ giao dịch {exp_win} "
+                f"({reading.tier1_total} bài Tier-1, tổng {n} bài).")
     h0, h1 = (cfg.get("age_rule_hours") or [0, 24])[:2]
     age = reading.oldest_age_minutes(now)
     max_age = float(cfg.get("max_age_minutes", 90))

@@ -104,6 +104,153 @@ def _parse_structure_from(soup) -> dict:
             "tables": tables, "links": links}
 
 
+_DIGIT_RE = re.compile(r"\d")
+
+
+class TableDistiller:
+    """Chuyển đổi bảng dữ liệu hai chiều thành các đoạn văn bản tự mô tả có lặp tiêu đề cột.
+
+    Attributes:
+        MIN_ROWS: Số hàng tối thiểu của bảng dữ liệu (gồm ít nhất 1 hàng tiêu đề và 1 hàng số liệu).
+        MIN_COLS: Số cột tối thiểu của bảng dữ liệu.
+        MIN_NUMERIC_DENSITY: Tỷ lệ tối thiểu các ô dữ liệu có chứa chữ số.
+        MAX_CHUNK_CHARS: Độ dài ký tự tối đa của mỗi đoạn bảng sau khi tách.
+    """
+
+    MIN_ROWS: int = 2
+    MIN_COLS: int = 2
+    MIN_NUMERIC_DENSITY: float = 0.20
+    MAX_CHUNK_CHARS: int = 1600
+
+    @classmethod
+    def is_data_table(
+        cls,
+        rows: list[list[str]],
+        *,
+        min_numeric_density: float = MIN_NUMERIC_DENSITY,
+    ) -> bool:
+        """Kiểm tra mảng hai chiều các ô có phải là bảng số liệu tài chính thực sự hay không.
+
+        Args:
+            rows: Danh sách các hàng, mỗi hàng là danh sách chuỗi văn bản của từng ô.
+            min_numeric_density: Ngưỡng mật độ ô chứa chữ số tối thiểu trên các hàng dữ liệu.
+
+        Returns:
+            True nếu bảng đạt chuẩn kích thước và mật độ số liệu, ngược lại False.
+        """
+        if not rows or not isinstance(rows, list):
+            return False
+        cleaned_rows: list[list[str]] = []
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+            cells = [_WS.sub(" ", str(c or "")).strip() for c in row]
+            if any(cells):
+                cleaned_rows.append(cells)
+        if len(cleaned_rows) < cls.MIN_ROWS:
+            return False
+        multi_col_rows = sum(
+            1 for r in cleaned_rows if sum(1 for c in r if c) >= cls.MIN_COLS
+        )
+        if multi_col_rows < cls.MIN_ROWS:
+            return False
+        data_cells = [c for r in cleaned_rows[1:] for c in r if c]
+        if not data_cells:
+            return False
+        numeric_count = sum(1 for c in data_cells if _DIGIT_RE.search(c))
+        return (numeric_count / len(data_cells)) >= min_numeric_density
+
+    @classmethod
+    def serialize_table(
+        cls,
+        rows: list[list[str]],
+        *,
+        caption: str = "",
+        tag_label: str = "BẢNG",
+        max_chars: int = MAX_CHUNK_CHARS,
+    ) -> list[str]:
+        """Tuần tự hóa một bảng số liệu thành danh sách đoạn văn bản có lặp tiêu đề cột khi tách.
+
+        Args:
+            rows: Mảng hai chiều chứa nội dung các ô của bảng.
+            caption: Tiêu đề hoặc tên bảng (tùy chọn).
+            tag_label: Nhãn định danh loại bảng (ví dụ 'BẢNG', 'BẢNG XLSX', 'BẢNG PDF').
+            max_chars: Giới hạn ký tự tối đa cho mỗi đoạn đầu ra.
+
+        Returns:
+            Danh sách các đoạn văn bản biểu diễn bảng, mỗi đoạn không vượt quá max_chars.
+        """
+        if not cls.is_data_table(rows):
+            return []
+        cleaned_rows: list[list[str]] = []
+        for row in rows:
+            cells = [_WS.sub(" ", str(c or "")).strip() for c in row]
+            non_empty = [c for c in cells if c]
+            if non_empty:
+                cleaned_rows.append(non_empty)
+        if len(cleaned_rows) < cls.MIN_ROWS:
+            return []
+
+        header_str = " | ".join(cleaned_rows[0])
+        clean_cap = _WS.sub(" ", str(caption or "")).strip()
+        prefix = (
+            f"[{tag_label}: {clean_cap} | {header_str}]"
+            if clean_cap
+            else f"[{tag_label}: {header_str}]"
+        )
+        max_prefix = max(80, max_chars // 2)
+        if len(prefix) > max_prefix:
+            prefix = prefix[: max_prefix - 1].rstrip() + "]"
+
+        row_Budget = max(40, max_chars - len(prefix) - 3)
+        chunks: list[str] = []
+        current_rows: list[str] = []
+        current_len = len(prefix)
+
+        for r in cleaned_rows[1:]:
+            row_str = " | ".join(r)
+            if not row_str:
+                continue
+            if len(row_str) > row_Budget:
+                row_str = row_str[:row_Budget].rstrip()
+            added_len = 3 + len(row_str)
+            if current_rows and (current_len + added_len > max_chars):
+                chunks.append(f"{prefix} ; " + " ; ".join(current_rows))
+                current_rows = [row_str]
+                current_len = len(prefix) + added_len
+            else:
+                current_rows.append(row_str)
+                current_len += added_len
+
+        if current_rows:
+            chunks.append(f"{prefix} ; " + " ; ".join(current_rows))
+        return chunks
+
+    @classmethod
+    def extract_from_structure(
+        cls,
+        structure: dict,
+        *,
+        max_chars: int = MAX_CHUNK_CHARS,
+    ) -> list[str]:
+        """Trích xuất toàn bộ bảng số liệu từ cấu trúc DOM Silver thành các đoạn văn chuẩn hóa.
+
+        Args:
+            structure: Từ điển cấu trúc DOM chứa khóa 'tables'.
+            max_chars: Giới hạn ký tự tối đa của mỗi đoạn bảng.
+
+        Returns:
+            Danh sách các đoạn văn biểu diễn bảng số liệu.
+        """
+        if not structure or not isinstance(structure, dict):
+            return []
+        tables = structure.get("tables") or []
+        out: list[str] = []
+        for tbl in tables:
+            out.extend(cls.serialize_table(tbl, max_chars=max_chars))
+        return out
+
+
 def _title_candidates(soup, structure: dict, cleaned: str) -> list[str]:
     """Ung vien tieu de, uu tien nguon dang tin cay nhat truoc."""
     out: list[str] = []
@@ -226,6 +373,15 @@ class SilverBuilder:
                 cleaned, quality = joined, "low"
         if not cleaned:
             quality = "empty"
+        table_paras = TableDistiller.extract_from_structure(structure)
+        if table_paras:
+            existing_lines = set(cleaned.splitlines()) if cleaned else set()
+            new_tables = [tp for tp in table_paras if tp not in existing_lines]
+            if new_tables:
+                table_block = "\n".join(new_tables)
+                cleaned = f"{cleaned}\n{table_block}".strip() if cleaned else table_block
+                if quality == "empty":
+                    quality = "medium"
         return cleaned, quality
 
 

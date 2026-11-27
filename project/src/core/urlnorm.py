@@ -16,6 +16,7 @@ _SOURCE_ID_PATTERNS = (
     ("baodautu.vn", re.compile(r"-d(\d{3,})\.html(?:$|\?)")),
     ("vietnambiz.vn", re.compile(r"-(\d{12,18})\.htm(?:$|\?)")),
     ("vietstock.vn", re.compile(r"-(\d{6,9})\.htm(?:$|\?)")),
+    ("vneconomy.vn", re.compile(r"-(\d{6,18})\.htm(?:$|\?)")),
     ("tinnhanhchungkhoan.vn", re.compile(r"-post(\d+)(?:\.html)?(?:$|\?)")),
     ("thoibaotaichinhvietnam.vn", re.compile(r"-(\d{5,8})\.html(?:$|\?)")),
     ("fireant.vn", re.compile(r"/dashboard/content/(\d+)(?:$|\?)")),

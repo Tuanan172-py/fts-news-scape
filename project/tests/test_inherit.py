@@ -11,17 +11,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
+from src.agent.entities import EntityRegistry
+from src.agent.l1_router import check_l1_dod
 from src.core.models import Article
 from src.db.store import ArticleStore
 from src.pipeline.cluster_job import refresh
 from src.pipeline.inherit import apply_inheritance, hold_cutoff
 
 VN = timezone(timedelta(hours=7))
-NOW = datetime(2026, 10, 2, 12, 0, tzinfo=VN)
+NOW = datetime.now(VN).replace(microsecond=0)
 
 
-def _article(url, title, text, hours=0):
-    ts = (NOW - timedelta(hours=hours)).isoformat(timespec="seconds")
+def _two_para_body(prefix: str = "w", count: int = 80) -> str:
+    p1 = " ".join(f"{prefix}{i}" for i in range(count))
+    p2 = " ".join(f"{prefix}{i}" for i in range(count, count * 2))
+    return f"{p1}\n\n{p2}"
+
+
+def _article(url, title, text, hours=0, base_now: datetime | None = None):
+    anchor = base_now or NOW
+    ts = (anchor - timedelta(hours=hours)).isoformat(timespec="seconds")
     return Article(url=url, title=title, source_domain="cafef.vn", content_text=text,
                    published_at=ts, fetched_at=ts)
 
@@ -29,7 +38,7 @@ def _article(url, title, text, hours=0):
 @pytest.fixture
 def world(tmp_path):
     st = ArticleStore(db_path=str(tmp_path / "w.db"))
-    body = " ".join(f"w{i}" for i in range(150))
+    body = _two_para_body("w", 80)
     src = _article("https://cafef.vn/g-188261002000000001.chn", "Bài gốc về lãi suất", body, 5)
     cpy = _article("https://vietstock.vn/2026/10/ban-chep-1498001.htm", "Bản chép về lãi suất", body, 3)
     st.insert_batch([src, cpy])
@@ -146,7 +155,7 @@ def test_hold_cutoff_is_48_hours_back():
 
 def test_refresh_end_to_end_clusters_then_inherits(tmp_path):
     st = ArticleStore(db_path=str(tmp_path / "e.db"))
-    body = " ".join(f"z{i}" for i in range(150))
+    body = _two_para_body("z", 80)
     first = _article("https://cafef.vn/a-188261002000000007.chn", "Tin chính về trái phiếu", body, 4)
     second = _article("https://vietnambiz.vn/b-202610021200001.htm", "Tin chính về trái phiếu hôm nay", body, 2)
     st.insert_batch([first, second])
@@ -155,4 +164,68 @@ def test_refresh_end_to_end_clusters_then_inherits(tmp_path):
     stats = refresh(conn, days=3)
     assert stats["copy"] == 1 and stats["inherit_inherited"] == 1
     assert conn.execute("SELECT COUNT(*) FROM l1_outputs WHERE l1_source='inherited'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_copy_with_modified_title_regrounds_l1_entities_and_passes_dod(tmp_path):
+    reg = EntityRegistry([
+        {"entity_id": "TICKER:HPG", "type": "TICKER", "code": "HPG",
+         "canonical_name": "CTCP Tập đoàn Hòa Phát", "aliases": ["Hòa Phát", "HPG"],
+         "attributes": {}, "sources": []},
+    ])
+    st = ArticleStore(db_path=str(tmp_path / "reground.db"))
+    body = _two_para_body("h", 80)
+    src = _article("https://cafef.vn/hpg-188261002000000010.chn", "Hòa Phát báo lãi lớn quý 3", body, 4)
+    cpy = _article("https://vietstock.vn/hpg-copy-1498010.htm", "Cổ phiếu HPG tăng mạnh nhờ lãi quý 3", body, 2)
+    st.insert_batch([src, cpy])
+    conn = st._connect()
+    now_iso = NOW.isoformat(timespec="seconds")
+    conn.execute("INSERT INTO cluster_members (article_id, cluster_id, role, method, score, evidence, decided_at) "
+                 "VALUES (?, 'S9', 'canonical', 'single', NULL, '{}', ?)", (src.url_title_hash, now_iso))
+    conn.execute("INSERT INTO cluster_members (article_id, cluster_id, role, method, score, evidence, decided_at) "
+                 "VALUES (?, 'S9', 'copy', 'sha', 1.0, ?, ?)",
+                 (cpy.url_title_hash, json.dumps({"inherit_from": src.url_title_hash}), now_iso))
+    conn.commit()
+
+    src_l1_doc = {
+        "l1_output_version": "1.0",
+        "article_id": src.url_title_hash,
+        "title": src.title,
+        "recognized": True,
+        "entities": [{
+            "surface": "Hòa Phát",
+            "entity_id": "TICKER:HPG",
+            "type": "TICKER",
+            "method": "alias",
+            "in_list": True,
+        }],
+        "categories": {
+            "ticker_company": "done", "etf_fund": "none", "index": "none",
+            "exchange": "none", "industry_sector": "none", "macro_geo": "none",
+            "asset_class": "none", "institution": "none",
+        },
+        "unlisted_candidates": [],
+        "citations": [{"source_span": "Hòa Phát"}],
+        "processing_metadata": {"agent_provider": "agy", "model_used": "m", "timestamp": now_iso},
+    }
+    st.insert_l1_output({
+        "article_id": src.url_title_hash, "recognized": 1, "agent_provider": "agy",
+        "model_used": "m", "confidence": 0.95, "dod_pass": 1, "dod_reasons": "[]",
+        "created_at": now_iso, "output_json": json.dumps(src_l1_doc, ensure_ascii=False),
+    })
+    st.insert_agent_output({
+        "article_id": src.url_title_hash, "raw_sha256": "r9", "work_item_id": None,
+        "agent_provider": "agy", "model_used": "m", "confidence": 0.95, "dod_pass": 1,
+        "dod_reasons": "[]", "created_at": now_iso,
+        "output_json": json.dumps({"article_id": src.url_title_hash, "sentiment": "positive", "summary": "Lãi lớn"}),
+    })
+
+    stats = apply_inheritance(conn, NOW, registry=reg)
+    assert stats["inherited"] == 1
+    inh_row = conn.execute("SELECT output_json FROM l1_outputs WHERE article_id=?",
+                           (cpy.url_title_hash,)).fetchone()
+    inh_doc = json.loads(inh_row["output_json"])
+    assert inh_doc["entities"][0]["surface"] == "HPG"
+    ok, reasons = check_l1_dod(inh_doc, cpy.title, registry=reg)
+    assert ok, reasons
     conn.close()

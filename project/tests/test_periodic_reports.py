@@ -94,6 +94,10 @@ class FakeHTTP:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "src.crawler.raw_store.resolve_project_path",
+        lambda p: Path(p) if Path(p).is_absolute() else tmp_path / p,
+    )
     store = ArticleStore(db_path=str(tmp_path / "t.db"))
     yield store, tmp_path
 

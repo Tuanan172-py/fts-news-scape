@@ -48,6 +48,9 @@ def main(argv: list[str]) -> int:
     total = sum(counts.values())
     print(f"done: {len(counts)} user, {total} dòng final. " + ", ".join(
         f"{u}={n}" for u, n in sorted(counts.items())))
+    if getattr(writer, "last_locked", None):
+        pairs = ", ".join(f"{t.name}->{a.name}" for t, a in writer.last_locked)
+        print(f"⚠️ [FILE_LOCK_WARNING] {len(writer.last_locked)} tệp đang mở, đã ghi snapshot: {pairs}")
     # In luôn đường dẫn đã ghi để không ai phải đi tìm.
     print(f"output_root: {DEFAULT_OUTPUT_ROOT}")
     for user in sorted(counts):

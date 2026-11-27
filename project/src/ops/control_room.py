@@ -178,7 +178,45 @@ class ControlRoom:
             return 200, {"series": sv.kpi_series(s, 14), "anomalies": sv.anomalies(s)}, "json"
         if path == "/api/improvements":
             return 200, sv.proposals(s), "json"
+        if path == "/api/v1/events":
+            return 200, self._delivery_events(q), "json"
         return 404, {"error": "không có đường dẫn này"}, "json"
+
+    def _delivery_events(self, q: dict[str, list[str]]) -> dict:
+        """Đọc luồng sự kiện giao hàng CDC từ bảng delivery_events của monocle.db.
+
+        Args:
+            q: Từ điển tham số truy vấn URL đã phân tách.
+
+        Returns:
+            Từ điển phản hồi gồm danh sách sự kiện, con trỏ next_seq và tổng số dòng.
+        """
+        from src.core.config import resolve_db_path
+        from src.db.store import ArticleStore
+
+        try:
+            since_seq = int((q.get("since_seq") or ["0"])[0])
+        except ValueError:
+            since_seq = 0
+        try:
+            limit = max(1, min(int((q.get("limit") or ["500"])[0]), 1000))
+        except ValueError:
+            limit = 500
+        ts = (q.get("ts") or [None])[0]
+
+        candidate = self.paths.data_dir / "monocle.db"
+        db_file = candidate if candidate.exists() else resolve_db_path()
+        if not db_file.exists():
+            return {"events": [], "next_seq": since_seq, "count": 0}
+        try:
+            store = ArticleStore(db_path=db_file, init_schema=False)
+            events = store.list_delivery_events(
+                since_seq=since_seq, limit=limit, time_sensitivity=ts
+            )
+            next_seq = events[-1]["seq_id"] if events else since_seq
+            return {"events": events, "next_seq": next_seq, "count": len(events)}
+        except Exception:
+            return {"events": [], "next_seq": since_seq, "count": 0}
 
     def route_post(self, url) -> tuple[int, object]:
         """Xử lý một yêu cầu POST (chỉ quyết định đề xuất cải tiến).

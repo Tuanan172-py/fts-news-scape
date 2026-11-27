@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "article-compact-v2",
   "title": "Bản ghi gọn do article-processor trả về, một phần tử mỗi bài",
-  "description": "Nguồn chân lý duy nhất của hợp đồng đầu ra mô hình (ADR 0017). Prefix, bộ kiểm và bộ bung đều đọc tệp này qua src/agent/article_contract.py. Ngoại lệ có điều kiện: khi packet có ít hơn hai đoạn đủ dài để trích dẫn thì số chỉ số c tối thiểu giảm theo số đoạn đó.",
+  "description": "Nguồn chân lý duy nhất của hợp đồng đầu ra mô hình (ADR 0017, ADR 0024). Prefix, bộ kiểm và bộ bung đều đọc tệp này qua src/agent/article_contract.py. Ngoại lệ có điều kiện: khi packet có ít hơn hai đoạn đủ dài để trích dẫn thì số chỉ số c tối thiểu giảm theo số đoạn đó.",
   "type": "array",
   "items": {"$ref": "#/$defs/record"},
   "$defs": {
@@ -18,14 +18,17 @@
         },
         "e": {
           "type": "array",
-          "description": "Cặp [chuỗi nguyên văn, mã nhóm]. Mảng rỗng hợp lệ.",
+          "description": "Cặp [chuỗi nguyên văn, mã nhóm] hoặc bộ 4 [chuỗi nguyên văn, mã nhóm, vai trò P|M, sắc thái +|-|0]. Mảng rỗng hợp lệ.",
           "items": {
             "type": "array",
             "minItems": 2,
-            "maxItems": 2,
+            "maxItems": 4,
+            "not": {"minItems": 3, "maxItems": 3},
             "prefixItems": [
               {"type": "string", "minLength": 1},
-              {"enum": ["TIC", "COM", "PER", "FND", "IDX", "EXC", "IND", "GEO", "THM", "AST", "INS"]}
+              {"enum": ["TIC", "COM", "PER", "FND", "IDX", "EXC", "IND", "GEO", "THM", "AST", "INS"]},
+              {"enum": ["P", "M"]},
+              {"enum": ["+", "-", "0"]}
             ]
           }
         },
@@ -55,6 +58,40 @@
           "uniqueItems": true,
           "items": {"type": "integer", "minimum": 0},
           "description": "Chỉ số 0-based của các đoạn p làm chứng cứ."
+        },
+        "ek": {
+          "enum": [
+            "EARN", "DIV_CAP", "MA_OWN", "OPS_PROJ", "DEBT_CRED",
+            "REG_LEGAL", "MGMT_GOV", "MACRO_POL", "ANALYST_REC",
+            "MKT_FLOW", "PR_CSR", "OTHER"
+          ],
+          "description": "Mã phân loại sự kiện và chất xúc tác định giá (tùy chọn, ADR 0024)."
+        },
+        "hz": {
+          "enum": ["act", "gui", "rec"],
+          "description": "Hướng thời gian của thông tin: thực tế đã xảy ra (act), kế hoạch/cam kết (gui), hoặc tổng hợp lại (rec)."
+        },
+        "qf": {
+          "type": "array",
+          "maxItems": 4,
+          "description": "Danh sách bộ số liệu định lượng [p_idx, METRIC, verbatim_span, delta] neo theo chỉ số đoạn (tùy chọn, ADR 0024).",
+          "items": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "prefixItems": [
+              {"type": "integer", "minimum": -1},
+              {
+                "enum": [
+                  "REV", "NPAT", "PBT", "EPS", "MARGIN",
+                  "DIV_CASH", "DIV_STOCK", "ISSUE_VOL", "STAKE_TX",
+                  "CAPEX_VAL", "BOND_VAL", "TARGET_PX", "MACRO_RATE"
+                ]
+              },
+              {"type": "string", "minLength": 1},
+              {"type": "string"}
+            ]
+          }
         }
       }
     }

@@ -30,13 +30,17 @@ from src.agent.intent_resolve import (                 # noqa: E402
     reconcile,
 )
 from src.agent.article_contract import (               # noqa: E402,F401
+    ENTITY_POLARITY_MAP,
     MIN_CITATION_CHARS,
     SENTIMENT_MAP,
     TIME_MAP,
+    compute_catalyst_score,
     parse_and_validate,
+    parse_vn_numeric_value,
     salvage_records,
     unwrap_tool_envelope,
 )
+from src.agent.kg_resolver import expand_kg_entities   # noqa: E402
 from src.agent.l1_router import TYPE_GROUP             # noqa: E402
 from src.core.stdio import force_utf8_stdio            # noqa: E402
 
@@ -68,13 +72,15 @@ def now_vn_iso() -> str:
 def build_l1_output(article_id: str, title: str, resolved: list,
                     labels: dict[str, str], *,
                     agent_provider: str = UNKNOWN_PROVENANCE,
-                    model_used: str = UNKNOWN_PROVENANCE) -> dict:
-    """Dựng bản ghi nhận diện thực thể theo lược đồ `l1-entity-output-v1`.
+                    model_used: str = UNKNOWN_PROVENANCE,
+                    paragraphs: list[str] | None = None,
+                    article_sentiment: str | None = None) -> dict:
+    """Dựng bản ghi nhận diện thực thể theo lược đồ `l1-entity-output-v1` đa phạm vi (ADR 0024).
 
-    Lược đồ này yêu cầu mọi chuỗi nguyên văn phải nằm trong tiêu đề, nên chỉ những
-    thực thể xuất hiện ở tiêu đề mới vào đây. Thực thể mô hình bắt được trong phần
-    nội dung đi sang tệp phụ ở :func:`build_mentions`, vì chúng có giá trị cho việc
-    mở rộng danh mục nhưng không hợp lược đồ này.
+    Giữ đầy đủ thực thể có căn cứ ở tiêu đề (`source='title'`), thân bài (`source='body'`),
+    ngành suy luận từ ngữ cảnh (`source='inferred'`), và thực thể mở rộng qua đồ thị tri
+    thức (`source='kg'`), kèm vai trò (`role`), nguồn gốc (`provenance`) và sắc thái gắn
+    riêng với từng thực thể (`ent_sentiment`).
 
     Args:
         article_id: Định danh bài viết.
@@ -83,23 +89,86 @@ def build_l1_output(article_id: str, title: str, resolved: list,
         labels: Nhãn đối chiếu giữa mô hình và tầng mã.
         agent_provider: Nhà cung cấp runtime phân tích.
         model_used: Tên mô hình đã sử dụng.
+        paragraphs: Mảng đoạn văn thân bài dùng đối chiếu thực thể ngoài tiêu đề.
+        article_sentiment: Sắc thái chung của bài viết dùng làm mặc định khi thực thể là 2-tuple.
 
     Returns:
-        Từ điển bản ghi đúng lược đồ.
+        Từ điển bản ghi đúng lược đồ `l1-entity-output-v1`.
     """
-    in_title = [e for e in resolved if e.in_title and e.surface in title]
-
     entities = []
-    for e in in_title:
-        if not (e.in_list and e.entity_id and e.type):
+    seen_ids: set[tuple[str, str]] = set()
+    seen_eids: set[str] = set()
+
+    for e in resolved:
+        if not (getattr(e, "in_list", False) and getattr(e, "entity_id", None) and getattr(e, "type", None)):
             continue
-        entities.append({
-            "surface": e.surface,
+        surface = getattr(e, "surface", "") or ""
+        method = getattr(e, "method", "semantic") or "semantic"
+        via_kg = getattr(e, "via_kg", None)
+        group = getattr(e, "group", "") or ""
+
+        is_title = bool(getattr(e, "in_title", False) and surface and surface in title)
+        is_kg = bool(via_kg or method in ("kg_1hop", "kg_2hop"))
+        is_body = bool(paragraphs and surface and any(surface in (p or "") for p in paragraphs))
+        is_inferred = bool(paragraphs is not None and group == "IND")
+
+        if is_title and method != "kg_2hop":
+            source = "title"
+        elif is_kg:
+            source = "kg"
+        elif is_body:
+            source = "body"
+        elif is_inferred:
+            source = "inferred"
+        else:
+            continue
+
+        if method == "kg_2hop" and e.entity_id in seen_eids:
+            continue
+        dedup_key = (e.entity_id, surface)
+        if dedup_key in seen_ids:
+            continue
+        seen_ids.add(dedup_key)
+        seen_eids.add(e.entity_id)
+
+        pol_raw = getattr(e, "polarity", None)
+        ent_sent = (
+            ENTITY_POLARITY_MAP.get(str(pol_raw).lower())
+            if pol_raw is not None
+            else ENTITY_POLARITY_MAP.get(str(article_sentiment or "").lower(), article_sentiment)
+        )
+
+        if method == "kg_2hop":
+            role = "mentioned"
+        elif pol_raw is not None:
+            role = getattr(e, "role", None) or ("primary" if is_title else "mentioned")
+        elif source in ("title", "inferred"):
+            role = "primary"
+        else:
+            role = "mentioned"
+
+        if method == "kg_2hop":
+            prov = "KG_2HOP"
+        elif via_kg and labels.get(e.entity_id) != "BOTH":
+            prov = "KG_1HOP"
+        else:
+            prov = labels.get(e.entity_id, "LLM_ONLY")
+
+        ent_item = {
+            "surface": surface,
             "entity_id": e.entity_id,
             "type": e.type,
-            "method": e.method,
+            "method": method,
             "in_list": True,
-        })
+            "role": role,
+            "provenance": prov,
+            "source": source,
+        }
+        if ent_sent in ("positive", "negative", "neutral"):
+            ent_item["ent_sentiment"] = ent_sent
+        if via_kg:
+            ent_item["via_kg"] = via_kg
+        entities.append(ent_item)
 
     unlisted = sorted({e.surface for e in resolved if not e.in_list and e.surface})
 
@@ -114,7 +183,13 @@ def build_l1_output(article_id: str, title: str, resolved: list,
         else:
             categories[key] = "none"
 
-    citations = [{"source_span": entities[0]["surface"]}] if recognized else []
+    title_spans = [e["surface"] for e in entities if e["surface"] and e["surface"] in title]
+    if title_spans:
+        citations = [{"source_span": title_spans[0]}]
+    elif recognized and title.strip():
+        citations = [{"source_span": title.strip()}]
+    else:
+        citations = []
 
     return {
         "l1_output_version": "1.0",
@@ -204,6 +279,26 @@ def build_gold_output(article_id: str, record: dict, paragraphs: list[str]) -> t
     }
     if need == 1:
         row["citation_basis"] = "single-paragraph"
+    if any(k in record for k in ("ek", "hz", "qf")):
+        if record.get("ek"):
+            row["event_kind"] = record["ek"]
+        if record.get("hz"):
+            row["horizon"] = record["hz"]
+        if "qf" in record:
+            qfacts = []
+            for q in record.get("qf") or []:
+                if isinstance(q, (list, tuple)) and len(q) == 4:
+                    p_idx, metric, val_span, delta = q
+                    if _is_index(p_idx) and 0 <= p_idx < len(paragraphs) and str(val_span) in (paragraphs[p_idx] or ""):
+                        qfacts.append({
+                            "paragraph_index": p_idx,
+                            "metric": str(metric),
+                            "value_span": str(val_span),
+                            "delta": str(delta),
+                            "normalized_value": parse_vn_numeric_value(str(val_span)),
+                        })
+            row["quant_facts"] = qfacts
+        row["catalyst_score"] = compute_catalyst_score(record)
     return row, ""
 
 
@@ -336,13 +431,25 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
         title = src.get("t") or ""
         paragraphs = src.get("p") or []
 
-        resolved = resolver.resolve_many(rec.get("e") or [], title=title, report=report)
+        resolved = resolver.resolve_many(
+            rec.get("e") or [], title=title, paragraphs=paragraphs, report=report
+        )
+        article_sentiment = SENTIMENT_MAP.get(rec.get("sn"))
+        resolved = expand_kg_entities(
+            resolved,
+            title=title,
+            paragraphs=paragraphs,
+            article_sentiment=article_sentiment,
+            registry=reg,
+        )
         code_ids = {d["entity_id"] for d in reg.detect(title)}
         labels = reconcile(resolved, code_ids)
 
         l1_rows.append(build_l1_output(article_id, title, resolved, labels,
                                        agent_provider=batch_provider,
-                                       model_used=batch_model))
+                                       model_used=batch_model,
+                                       paragraphs=paragraphs,
+                                       article_sentiment=article_sentiment))
 
         gold, reason = build_gold_output(article_id, rec, paragraphs)
         if gold:

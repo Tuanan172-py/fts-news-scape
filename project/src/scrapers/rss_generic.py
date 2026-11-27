@@ -208,17 +208,26 @@ class RSSScraper(BaseScraper):
         summary_text = extract_text(raw["summary"]) if "<" in raw["summary"] \
             else html.unescape(raw["summary"])
 
+        filtered_out = False
         if self.block_terms or (self.filter_terms and self.drop_unmatched):
             haystack = f"{title} {summary_text}".lower()
             if any(t in haystack for t in self.block_terms):
                 self._filtered += 1
                 logger.debug("[{}] blocked: {}", self.name, title[:60])
-                return None
-            if self.filter_terms and self.drop_unmatched \
+                filtered_out = True
+            elif self.filter_terms and self.drop_unmatched \
                     and not any(t in haystack for t in self.filter_terms):
                 self._filtered += 1
                 logger.debug("[{}] filtered out: {}", self.name, title[:60])
-                return None
+                filtered_out = True
+
+        meta = {
+            "feed_name": raw["_feed_name"],
+            "language": self.language,
+            "_inline_html": _inline_content(raw),
+        }
+        if filtered_out:
+            meta["_filtered_out"] = True
 
         return Article(
             url=url,
@@ -229,9 +238,7 @@ class RSSScraper(BaseScraper):
             author=raw["author"],
             symbols=tag_tickers(f"{title} {summary_text}", self.watchlist),
             categories=[raw["_feed_name"]],
-            metadata={"feed_name": raw["_feed_name"],
-                      "language": self.language,
-                      "_inline_html": _inline_content(raw)},
+            metadata=meta,
         )
 
     def enrich(self, article: Article) -> None:

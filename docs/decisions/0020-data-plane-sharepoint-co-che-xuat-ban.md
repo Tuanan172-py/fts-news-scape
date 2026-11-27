@@ -90,13 +90,22 @@ Mỗi probe ĐỎ gửi Telegram theo kênh hiện có.
 
 Khi GitHub là nơi giữ mã, bản sao trên thư viện `FRA_DataIngestion` thành thừa và là nguồn xung đột. Cây làm việc chuyển về `C:\src\news-scraper`, Task Scheduler và preset DSH trỏ theo. Việc này làm cùng lúc chuyển dữ liệu nóng sang `C:\data\news-scape`, trong một khung dừng daemon.
 
-## 3. Hệ quả
+## 3. Phương án đã loại
+
+- **Đặt thẳng SQLite vận hành trên SharePoint:** tệp WAL bị khoá hoặc đồng bộ lệch nhịp gây hỏng cơ sở dữ liệu.
+- **Đồng bộ từng tệp Bronze nhỏ lên SharePoint:** sinh hàng trăm nghìn tệp nhỏ làm nghẽn tiến trình đồng bộ OneDrive.
+
+## 4. Hệ quả
 
 - Cần `core/paths.py` làm nguồn đường dẫn duy nhất trước khi chuyển dữ liệu. Hiện khoảng 100 tệp tự dựng đường dẫn `data/...`.
 - DB đang lưu đường dẫn Bronze tương đối theo `PROJECT_ROOT` (`raw_store.py`, `silver_failures`). Chuyển dữ liệu kèm chuyển đổi các dòng này.
 - Hàng đợi phân tán qua SharePoint (outbox/inbox cho worker) không thuộc ADR này.
 
-## 4. Câu hỏi mở cần người duyệt
+## 5. Quay lui
+
+Đặt mức xuất bản về `L0` trong cấu hình vận hành để dừng đồng bộ ra SharePoint. Dữ liệu gốc tại `C:\data\news-scape` vẫn giữ nguyên vẹn.
+
+## 6. Câu hỏi mở cần người duyệt
 
 1. Tài khoản vận hành có quyền ghi trên `sites/FRA/Data` không, và có được tạo thư mục `news/` không.
 2. Có cấp được tài khoản dịch vụ và app registration cho mức L2 không.

@@ -52,6 +52,9 @@ def is_boilerplate_paragraph(para: str) -> bool:
     if not stripped:
         return True
 
+    if stripped.startswith(("[BẢNG", "[TRÍCH ĐÍNH KÈM", "[BIỂU")):
+        return False
+
     # Ký tự lẻ / dấu phân cách sót lại
     if len(stripped) <= 3 and not stripped.isalnum():
         return True
@@ -68,7 +71,7 @@ def is_boilerplate_paragraph(para: str) -> bool:
 
 
 _FINANCIAL_KEYWORDS_RE = re.compile(
-    r'(?:\d+[%]|\d+(?:[.,]\d+)?\s*(?:tỷ|triệu|nghìn\s*tỷ|usd|vnd|đồng)|vn-index|lợi\s*nhuận|doanh\s*thu|kế\s*hoạch|tăng\s*trưởng|cổ\s*tức|thị\s*giá|lãi|lỗ|hđqt|nghị\s*quyết)',
+    r'(?:\d+[%]|\d+(?:[.,]\d+)?\s*(?:tỷ|triệu|nghìn\s*tỷ|usd|vnd|đồng)|vn-index|lợi\s*nhuận|doanh\s*thu|kế\s*hoạch|tăng\s*trưởng|cổ\s*tức|thị\s*giá|lãi|lỗ|hđqt|nghị\s*quyết|\[bảng|\[trích\s+đính\s+kèm|\[biểu)',
     re.IGNORECASE,
 )
 

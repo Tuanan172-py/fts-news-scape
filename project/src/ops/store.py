@@ -518,6 +518,54 @@ class OpsStore:
                 f"WHERE w.status NOT IN ({marks})", RELEASED_WAVE_STATUSES).fetchall()
         return {r[0] for r in rows}
 
+    def release_stale_waves(
+        self, max_age_minutes: float = 60.0, *, now: datetime | None = None
+    ) -> list[str]:
+        """Giải phóng các đợt FAILED hoặc PARKED không tự resume đã vượt quá thời gian giữ chỗ.
+
+        Args:
+            max_age_minutes: Số phút tối đa một đợt lỗi hoặc tạm dừng được giữ chỗ bài viết.
+            now: Mốc thời gian tham chiếu phục vụ kiểm thử.
+
+        Returns:
+            Danh sách mã các đợt đã được chuyển sang CANCELLED để trả bài về hàng đợi.
+        """
+        ref_now = now or now_vn()
+        released: list[str] = []
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT wave_id, status, reason, "
+                "COALESCE(finished_at, updated_at, opened_at) AS ref_ts "
+                "FROM ops_waves "
+                "WHERE status IN ('FAILED', 'PARKED') AND COALESCE(resume_on_breaker, 0) = 0"
+            ).fetchall()
+            for r in rows:
+                dt = parse_iso(r["ref_ts"])
+                if dt is None:
+                    continue
+                age_min = (ref_now - dt).total_seconds() / 60.0
+                if age_min >= max_age_minutes:
+                    wid = r["wave_id"]
+                    old_reason = r["reason"] or ""
+                    new_reason = (
+                        f"{old_reason} [Tự nhả bài sau {int(round(age_min))} phút]".strip()
+                    )[:500]
+                    c.execute(
+                        "UPDATE ops_waves SET status = 'CANCELLED', reason = ?, updated_at = ? "
+                        "WHERE wave_id = ?",
+                        (new_reason, iso(ref_now), wid),
+                    )
+                    released.append(wid)
+        for wid in released:
+            self.emit(
+                "wave.stale_released",
+                f"{wid}: tự nhả bài sau >= {int(max_age_minutes)} phút ở trạng thái treo",
+                level="warn",
+                actor="store",
+                wave_id=wid,
+            )
+        return released
+
     def exhausted_article_ids(self, max_attempts: int) -> set[str]:
         """Liệt kê bài đã được đóng gói đủ số lần thử tối đa.
 
