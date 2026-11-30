@@ -641,3 +641,77 @@ def test_daemon_run_probes_throttles_publish_write_test(env, monkeypatch, tmp_pa
     d.run_probes()
 
     assert write_flags == [True, False, True]
+
+
+def test_finalize_parked_breaker_skips_metrics_and_done_prunes_only_completed(env, tmp_path):
+    """PARKED breaker waits must not pollute harness.db; DONE prunes only completed attempts."""
+    import json as _json
+    import sqlite3 as _sql
+
+    from src.ops.trace import Tracer
+
+    cfg, paths, store = env
+    task_dir = tmp_path / "tasks"
+    out_dir = tmp_path / "out"
+    task_dir.mkdir()
+    out_dir.mkdir()
+    (task_dir / "article_WKPI_01.map.json").write_text(
+        _json.dumps({"index": {"0": "art_ok", "1": "art_bad"}}), encoding="utf-8"
+    )
+    (out_dir / "article_WKPI_01.output.json").write_text(
+        _json.dumps([{"i": 0}]), encoding="utf-8"
+    )
+
+    store.upsert_wave("WKPI", status="ANALYZING")
+    store.record_wave_articles("WKPI", ["art_ok", "art_bad"])
+    store.bump_attempts(["art_ok", "art_bad"], "WKPI")
+    tr = Tracer(store.path, "WKPI")
+    tr.begin("wave-WKPI", "workflow", "master-orchestrator", span_id="WKPI.a0", parent_id=None)
+    tr.begin("analyze", "step", "article-processor", span_id="WKPI.a0.analyze", parent_id="WKPI.a0")
+    tr.finish("WKPI.a0.analyze", "fail", received=0, total=2)
+
+    steps = WaveSteps(
+        store, cfg, paths,
+        executor=lambda cmd, **kw: StepResult(0, "ok", 0.1, "", kw["log_path"]),
+        task_dir=task_dir, out_dir=out_dir, db_probe=lambda: (True, ""),
+    )
+    spec = WaveSpec("WKPI", "2026-11-30", "T1", "L1")
+
+    # Provider outage PARKED must skip agent_metrics writes.
+    steps.finalize(spec, "PARKED", "quota", resume_on_breaker=True, counts_as_failure=False)
+    assert not paths.harness_db.exists()
+
+    # Subsequent DONE records agent_metrics and prunes only completed article (art_ok).
+    tr.begin("analyze", "step", "article-processor", span_id="WKPI.a1.analyze", parent_id="WKPI.a0")
+    tr.finish("WKPI.a1.analyze", "ok", received=1, total=2)
+    steps.finalize(spec, "DONE", "1/2 ok")
+
+    conn = _sql.connect(str(paths.harness_db))
+    rows = conn.execute("SELECT agent_id, note FROM agent_metrics WHERE wave = 'WKPI'").fetchall()
+    conn.close()
+    assert len(rows) == 3 and all("status=DONE" in r[1] for r in rows)
+    assert store.exhausted_article_ids(2) == {"art_bad"}
+
+
+def test_analyze_forwards_quota_reset_hint_to_breaker(env, tmp_path, monkeypatch):
+    """Quota reset duration printed by runner must drive the bounded breaker reopen window."""
+    from src.ops.store import now_vn, parse_iso
+
+    cfg, paths, store = env
+    log_with_reset = (
+        "  ⚠️ article_W1_01: QUOTA (0 bài) "
+        "Hạn mức phiên chạm ngưỡng 429 Resource Exhausted. (Resets in 153h50m29s)\n"
+    )
+    steps = WaveSteps(
+        store, cfg, paths,
+        executor=lambda cmd, **kw: StepResult(1, "failed", 2.0, log_with_reset, kw["log_path"]),
+        task_dir=tmp_path / "t", out_dir=tmp_path / "o", db_probe=lambda: (True, ""),
+    )
+    monkeypatch.setattr(steps, "_coverage", lambda w: (0, 50))
+    out = steps.analyze(WaveSpec("W1", "2026-11-30", "T1", "L1"), 0)
+    assert out.worst == br.QUOTA
+    st = steps.breakers.get("agy")
+    assert st.state == "OPEN"
+    delta = (parse_iso(st.reopen_at) - now_vn()).total_seconds() / 60.0
+    cap = int(cfg["breaker"]["quota_max_open_minutes"])
+    assert (cap - 2.0) <= delta <= (cap + 1.0)

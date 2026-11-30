@@ -535,3 +535,66 @@ def test_auth_breaker_probes_again_when_configured(env):
     timed = br.Breakers(store, {"auth_open_minutes": 60})
     assert timed.record("agy", br.AUTH) == "opened"
     assert timed.get("agy").reopen_at is not None              # half-open probe after 60 min
+
+
+def test_parse_reset_minutes():
+    assert br.parse_reset_minutes("Individual quota reached. Resets in 153h50m29s.") == 153 * 60 + 51
+    assert br.parse_reset_minutes("Resets in 45m") == 45
+    assert br.parse_reset_minutes("Reset in 1d2h") == 26 * 60
+    assert br.parse_reset_minutes("Resets in 30s") == 1
+    assert br.parse_reset_minutes("No duration present") is None
+
+
+def test_quota_breaker_honors_reset_hint_and_caps_backoff(env):
+    from src.ops.store import now_vn, parse_iso
+
+    _, _, store = env
+    b = br.Breakers(store, {"quota_open_minutes": 15, "quota_max_open_minutes": 240})
+
+    # Medium explicit reset hint (45m) overrides the 15m floor.
+    b.record("agy", br.QUOTA, detail="429 (Resets in 45m)")
+    delta = (parse_iso(b.get("agy").reopen_at) - now_vn()).total_seconds() / 60.0
+    assert 43.0 <= delta <= 46.0
+
+    # Multi-day reset hint is bounded by quota_max_open_minutes (240m).
+    b.reset("agy")
+    b.record("agy", br.QUOTA, detail="429 (Resets in 153h50m29s)")
+    delta = (parse_iso(b.get("agy").reopen_at) - now_vn()).total_seconds() / 60.0
+    assert 238.0 <= delta <= 241.0
+
+    # Spending limit immediately uses the maximum backoff window.
+    b.reset("agy")
+    b.record("agy", br.QUOTA, detail="429 (spending limit reached)")
+    delta = (parse_iso(b.get("agy").reopen_at) - now_vn()).total_seconds() / 60.0
+    assert 238.0 <= delta <= 241.0
+
+    # Without a hint, repeated HALF_OPEN failures back off exponentially (15m -> 30m).
+    b.reset("agy")
+    b.record("agy", br.QUOTA)
+    delta1 = (parse_iso(b.get("agy").reopen_at) - now_vn()).total_seconds() / 60.0
+    assert 13.0 <= delta1 <= 16.0
+    with store.conn() as c:
+        c.execute(
+            "UPDATE provider_breakers SET reopen_at = ? WHERE provider = 'agy'",
+            (iso(now_vn() - timedelta(minutes=1)),),
+        )
+    assert b.allow("agy")[0]
+    b.record("agy", br.QUOTA)
+    delta2 = (parse_iso(b.get("agy").reopen_at) - now_vn()).total_seconds() / 60.0
+    assert 28.0 <= delta2 <= 31.0
+
+
+def test_prune_completed_attempts_removes_only_given_ids(env):
+    _, _, store = env
+    store.upsert_wave("W1", status="DONE")
+    store.record_wave_articles("W1", ["a1", "a2", "a3"])
+    store.bump_attempts(["a1", "a2", "a3"], "W1")
+    assert store.exhausted_article_ids(2) == {"a1", "a2", "a3"}
+    assert store.prune_completed_attempts(["a1", "a2"]) == 2
+    assert store.exhausted_article_ids(2) == {"a3"}
+
+
+def test_ops_yaml_research_stale_hours_and_quota_cap():
+    cfg = load_config()
+    assert cfg["research_publish"]["stale_hours"] >= 16
+    assert cfg["breaker"]["quota_max_open_minutes"] >= 120

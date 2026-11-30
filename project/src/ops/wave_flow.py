@@ -421,7 +421,7 @@ class WaveSteps:
         return AnalyzeOutcome(mode, res.outcome, received, total, worst_cls, batches)
 
     def _record_breaker(self, spec: WaveSpec, cls: str, detail: str) -> None:
-        change = self.breakers.record(spec.provider, cls)
+        change = self.breakers.record(spec.provider, cls, detail=detail)
         if change == "opened":
             st = self.breakers.get(spec.provider)
             text = breaker_alert_text(spec.provider, st, detail)
@@ -540,6 +540,63 @@ class WaveSteps:
         except Exception:  # noqa: BLE001
             pass
 
+    def _completed_article_ids(self, wave_id: str) -> list[str]:
+        """Return wave article IDs verified complete for safe removal from `ops_article_attempts`.
+
+        Prefers `l1_outputs.dod_pass = 1` in `monocle.db` when present so articles that
+        missed the DoD gate keep their attempt count; falls back to batch output files
+        for synthetic tests without `monocle.db`.
+
+        Args:
+            wave_id: Wave identifier.
+
+        Returns:
+            List of completed article identifiers belonging to the wave.
+        """
+        ids = self.article_ids(wave_id)
+        if not ids:
+            return []
+        monocle_db = self.paths.data_dir / "monocle.db"
+        if monocle_db.is_file():
+            import sqlite3
+
+            done: set[str] = set()
+            conn = sqlite3.connect(
+                f"file:{monocle_db.as_posix()}?mode=ro", uri=True, timeout=10
+            )
+            try:
+                for i in range(0, len(ids), 900):
+                    part = ids[i:i + 900]
+                    marks = ",".join("?" * len(part))
+                    for row in conn.execute(
+                        f"SELECT article_id FROM l1_outputs "
+                        f"WHERE dod_pass = 1 AND article_id IN ({marks})",
+                        part,
+                    ):
+                        done.add(row[0])
+            finally:
+                conn.close()
+            return [aid for aid in ids if aid in done]
+
+        received: set[str] = set()
+        for map_path in sorted(self.task_dir.glob(f"article_{wave_id}_*.map.json")):
+            stem = map_path.name[:-len(".map.json")]
+            out_path = self.out_dir / f"{stem}.output.json"
+            if not out_path.is_file():
+                continue
+            try:
+                index = json.loads(map_path.read_text(encoding="utf-8")).get("index") or {}
+                recs = json.loads(out_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(recs, list):
+                for rec in recs:
+                    if isinstance(rec, dict) and "i" in rec:
+                        aid = index.get(str(rec["i"]))
+                        if aid:
+                            received.add(aid)
+        return [aid for aid in ids if aid in received]
+
     def finalize(self, spec: WaveSpec, status: str, reason: str, *,
                  resume_on_breaker: bool = False, counts_as_failure: bool = False,
                  summary: dict | None = None, clean: bool = True) -> str:
@@ -567,11 +624,12 @@ class WaveSteps:
         tr.finish(self._root_id(spec), {"DONE": "ok", "FAILED": "fail", "PARKED": "parked",
                                         "CANCELLED": "cancelled"}.get(status, "fail"),
                   reason=reason[:300], final_status=status)
-        try:
-            wave_metrics.record_wave(self.paths, self.store, spec.wave_id, status)
-        except Exception as exc:  # noqa: BLE001 — a KPI failure must not break wave finalization
-            self.store.emit("metrics.error", f"{spec.wave_id}: {exc}", level="warn",
-                            actor="daemon", wave_id=spec.wave_id)
+        if not (status == "PARKED" and resume_on_breaker):
+            try:
+                wave_metrics.record_wave(self.paths, self.store, spec.wave_id, status)
+            except Exception as exc:  # noqa: BLE001 — a KPI failure must not break wave finalization
+                self.store.emit("metrics.error", f"{spec.wave_id}: {exc}", level="warn",
+                                actor="daemon", wave_id=spec.wave_id)
         self.store.set_state(f"cancel:{spec.wave_id}", None)
         level = {"DONE": "info", "CANCELLED": "warn", "PARKED": "warn"}.get(status, "error")
         self.store.emit(f"wave.{status.lower()}", f"{spec.wave_id}: {status} — {reason}",
@@ -583,6 +641,10 @@ class WaveSteps:
             self.store.set_state("cooldown_until", None)
             if not clean:
                 return status
+            try:
+                self.store.prune_completed_attempts(self._completed_article_ids(spec.wave_id))
+            except Exception:  # noqa: BLE001 — housekeeping must not flip DONE
+                pass
             streak_clean = int(self.store.get_state("clean_streak", "0") or 0) + 1
             self.store.set_state("clean_streak", str(streak_clean))
             self._sync_intraday_master(spec)

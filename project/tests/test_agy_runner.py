@@ -10,6 +10,7 @@ import pytest
 from src.agent.agy_runner import (
     AgyRunner,
     build_sandbox_profile,
+    cleanup_stale_profiles,
     has_vietnamese_diacritics,
 )
 
@@ -43,6 +44,7 @@ def test_build_sandbox_profile(tmp_path):
     assert agent_file.exists()
     assert settings_file.exists()
     assert hooks_file.exists()
+    assert hooks_file == profile_dir / ".gemini" / "config" / "hooks.json"
 
     agent_content = agent_file.read_text(encoding="utf-8")
     assert "name: article-processor" in agent_content
@@ -55,8 +57,26 @@ def test_build_sandbox_profile(tmp_path):
     assert settings["trustedWorkspaces"] == []
 
     hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
-    assert len(hooks["hooks"]) == 1
-    assert hooks["hooks"][0]["decision"] == "deny"
+    guard = hooks["zero-tool-guard"]
+    assert guard["enabled"] is True
+    assert guard["PreToolUse"][0]["matcher"] == "*"
+    handler = guard["PreToolUse"][0]["hooks"][0]
+    assert handler["type"] == "command"
+    assert (hooks_file.parent / "zero_tool_deny.json").exists()
+    import os as _os
+    import subprocess as _sp
+
+    shell_cmd = ["cmd", "/c", handler["command"]] if _os.name == "nt" else ["sh", "-c", handler["command"]]
+    proc = _sp.run(
+        shell_cmd,
+        cwd=str(hooks_file.parent),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    decision = json.loads(proc.stdout.strip())
+    assert decision["decision"] == "deny"
 
 
 def test_agy_runner_run_batch_ok(tmp_path):
@@ -324,3 +344,137 @@ def test_agy_runner_non_article_json_without_i_is_soft_fail(tmp_path, monkeypatc
     assert res.ok is False
     assert res.status == "SOFT_FAIL"
     assert not (out_dir / f"{batch_id}.output.json").exists()
+
+
+def test_agy_runner_preserves_quota_reset_and_skips_long_retries(tmp_path, monkeypatch):
+    """Preserve upstream 429 reset durations and skip in-process retries for long quota caps."""
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
+    task_dir, out_dir = tmp_path / "tasks", tmp_path / "outputs"
+    task_dir.mkdir()
+    out_dir.mkdir()
+    batch_id = "article_W11300957_01"
+    task_path = task_dir / f"{batch_id}.task.json"
+    task_path.write_text(json.dumps({"a": [{"i": 0, "t": "T", "p": ["p0", "p1"]}]}), encoding="utf-8")
+
+    calls = []
+
+    def mock_sp(cmd, stdin_data, env, cwd):
+        calls.append(1)
+        return MockProcessResult(
+            stdout="",
+            stderr="transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 153h50m29s.",
+            returncode=3,
+        )
+
+    runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
+    res = runner.run_batch(batch_id, task_path, out_dir, core_text="CORE", mock_subprocess=mock_sp)
+    assert res.status == "QUOTA"
+    assert len(calls) == 1
+    assert "Resets in 153h50m29s" in res.error_message
+    assert not (tmp_path / "profiles" / batch_id).exists()
+    assert not (tmp_path / "work" / batch_id).exists()
+
+
+def test_agy_runner_stream_json_exit0_spending_limit_preserved(tmp_path, monkeypatch):
+    """Preserve spending-limit hint when stream-json exits 0 with a 429 billing error."""
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("OPS_TRACE_WAVE", raising=False)
+    task_dir, out_dir = tmp_path / "tasks", tmp_path / "outputs"
+    task_dir.mkdir()
+    out_dir.mkdir()
+    batch_id = "article_W11300957_02"
+    task_path = task_dir / f"{batch_id}.task.json"
+    task_path.write_text(json.dumps({"a": [{"i": 0, "t": "T", "p": ["p0", "p1"]}]}), encoding="utf-8")
+    events = [
+        {"event": "init", "init": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {
+            "event": "result",
+            "result": {
+                "status": "ERROR",
+                "response": "",
+                "error": "RESOURCE_EXHAUSTED (code 429): Your project has reached its spending limit.",
+            },
+        },
+    ]
+    out = "\n".join(json.dumps(e) for e in events) + "\n"
+
+    runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
+    res = runner.run_batch(
+        batch_id,
+        task_path,
+        out_dir,
+        core_text="CORE",
+        mock_subprocess=lambda *a: MockProcessResult(stdout=out, stderr="", returncode=0),
+    )
+    assert res.status == "QUOTA"
+    assert "spending limit reached" in res.error_message
+
+
+def test_agy_runner_sandbox_cleanup_policy(tmp_path):
+    """Clean up worker sandboxes after normal runs, keep profile on VIOLATION or opt-out."""
+    task_dir, out_dir = tmp_path / "tasks", tmp_path / "outputs"
+    task_dir.mkdir()
+    out_dir.mkdir()
+    task_path = task_dir / "article_CLN_01.task.json"
+    task_path.write_text(json.dumps({"a": [{"i": 0, "t": "T", "p": ["p0", "p1"]}]}), encoding="utf-8")
+
+    # VIOLATION keeps profile_dir for forensics, removes work_dir.
+    viol_events = [
+        {"type": "init", "data": {"model": "gemini-3.8-flash-low"}},
+        {"type": "step_update", "step": {"type": "tool", "tool_name": "run_command"}},
+        {"type": "result", "data": {"response": "[]", "usage": {}}},
+    ]
+    viol_out = "\n".join(json.dumps(e) for e in viol_events) + "\n"
+    runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
+    res_v = runner.run_batch(
+        "article_CLN_01",
+        task_path,
+        out_dir,
+        core_text="CORE",
+        mock_subprocess=lambda *a: MockProcessResult(stdout=viol_out, stderr="", returncode=0),
+    )
+    assert res_v.status == "VIOLATION"
+    assert (tmp_path / "profiles" / "article_CLN_01").exists()
+    assert not (tmp_path / "work" / "article_CLN_01").exists()
+
+    # Opting out via cleanup_profile=False keeps both directories.
+    runner_keep = AgyRunner(
+        profile_root=tmp_path / "profiles", work_root=tmp_path / "work", cleanup_profile=False
+    )
+    res_k = runner_keep.run_batch(
+        "article_CLN_02",
+        task_path,
+        out_dir,
+        core_text="CORE",
+        mock_subprocess=lambda *a: MockProcessResult(stdout="", stderr="429 Resets in 10h", returncode=3),
+    )
+    assert res_k.status == "QUOTA"
+    assert (tmp_path / "profiles" / "article_CLN_02").exists()
+    assert (tmp_path / "work" / "article_CLN_02").exists()
+
+
+def test_cleanup_stale_profiles_skips_protected_and_fresh(tmp_path):
+    """Delete only expired directories while sparing ops-sentinel, active names, and fresh runs."""
+    import os
+    import time
+
+    prof_root = tmp_path / "profiles"
+    work_root = tmp_path / "work"
+    old_ts = time.time() - 48 * 3600
+    for root in (prof_root, work_root):
+        for name in ("ops-sentinel", "article_OLD_01", "article_FRESH_01", "article_ACTIVE_01"):
+            d = root / name
+            d.mkdir(parents=True)
+            (d / "dummy.txt").write_text("x", encoding="utf-8")
+            if name != "article_FRESH_01":
+                os.utime(d, (old_ts, old_ts))
+
+    removed = cleanup_stale_profiles(
+        prof_root, work_root, max_age_hours=24.0, keep_names={"article_ACTIVE_01"}
+    )
+    assert removed == 2
+    for root in (prof_root, work_root):
+        assert not (root / "article_OLD_01").exists()
+        assert (root / "ops-sentinel").exists()
+        assert (root / "article_FRESH_01").exists()
+        assert (root / "article_ACTIVE_01").exists()

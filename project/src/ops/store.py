@@ -523,6 +523,29 @@ class OpsStore:
                                      "WHERE article_id = ? AND attempts > 0", (iso(), aid)).rowcount
         return changed
 
+    def prune_completed_attempts(self, article_ids: list[str]) -> int:
+        """Remove attempt counters for articles that passed analysis and DB load.
+
+        Once an article has a passing output in `monocle.db`, keeping its row in
+        `ops_article_attempts` only inflates `exclude.txt` and slows down sensor scans.
+
+        Args:
+            article_ids: Identifiers of articles confirmed complete.
+
+        Returns:
+            Number of rows deleted.
+        """
+        if not article_ids:
+            return 0
+        removed = 0
+        with self.conn() as c:
+            for aid in article_ids:
+                removed += c.execute(
+                    "DELETE FROM ops_article_attempts WHERE article_id = ?",
+                    (aid,),
+                ).rowcount
+        return removed
+
     def reserved_article_ids(self) -> set[str]:
         """List articles that belong to a wave with an unfinished lifecycle (running, PARKED, FAILED).
 

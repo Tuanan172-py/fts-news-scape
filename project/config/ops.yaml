@@ -53,6 +53,7 @@ breaker:
   network_open_minutes: 10
   empty_trip: 2
   quota_open_minutes: 15        # điều chỉnh từ 300 xuống 15 phút: hạn mức tự hồi phục sau vài phút, tránh tê liệt 5h
+  quota_max_open_minutes: 240    # trần backoff khi 429 có Resets in dài hoặc lặp lại liên tiếp (tránh bão thử lại 90 lần)
   auth_open_minutes: 60          # lỗi đăng nhập: sau 60 phút cho một đợt thử lại (keyring agy có thể tự làm mới); bỏ trống = chỉ /reset tay
 
 daemon:
@@ -115,5 +116,5 @@ research_publish:                # production FRA - Data/news cho team Research 
   express:                       # đẩy ngoài khung khi có bài urgent vừa qua cổng
     enabled: true
     min_interval_minutes: 30
-  stale_hours: 12                # latest.json production cũ hơn mức này thì probe báo đỏ
+  stale_hours: 18                # latest.json production cũ hơn mức này thì probe báo đỏ (phủ khoảng nghỉ đêm 17:50→07:50 và 15:50→07:50)
   urgent_alerts: true            # sau mỗi lần đẩy, gửi Telegram các câu chuyện urgent mới (ADR-0033)

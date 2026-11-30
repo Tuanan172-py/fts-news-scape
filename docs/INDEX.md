@@ -103,6 +103,7 @@ any governed document; open a body only when its summary is relevant.
 | [US-058](stories/US-058-article-compact-v3-code-behind-a-flag-and.md) | planned | Article-compact-v3 code behind a flag and agy cost sample | Production code can run article-compact-v3 behind a flag that stays off, writes the x and provenance columns under obt/3, and has a measured agy cost. |
 | [US-059](stories/US-059-prevent-ops-daemon-repair-cap-deadlock-and-empty.md) | implemented | Prevent ops daemon repair-cap deadlock and empty agy stream-json partial writes | A capped parked wave no longer deadlocks the ops daemon sensor loop, agy stream-json errors never write empty PARTIAL outputs, and provider outages do not burn wave repair rounds. |
 | [US-060](stories/US-060-eliminate-onedrive-sync-churn-from-review-db-uploads.md) | implemented | Eliminate OneDrive sync churn from review DB uploads and per-minute publish probe | Stop nightly 2.75 GB review DB uploads to SharePoint, throttle per-minute OneDrive .probe file churn, and detect workstation-named OneDrive conflicts. |
+| [US-061](stories/US-061-harden-agy-sandbox-hooks-profile-cleanup-quota-backoff.md) | implemented | Harden agy sandbox hooks, profile cleanup, quota backoff, KPI hygiene, and attempt pruning | Fix agy Zero-Tool hooks path and schema, auto-clean worker sandboxes, honor 429 reset hints with bounded breaker backoff, skip PARKED provider metrics, prune completed attempt rows, and raise research_publish stale_hours to cover overnight gaps. |
 
 ## proposal
 
@@ -132,6 +133,7 @@ any governed document; open a body only when its summary is relevant.
 | ID | Status | Title | Summary |
 |---|---|---|---|
 | [FACT-adr-0004-d4-applied-to-operational-db](knowledge/facts/adr-0004-d4-applied-to-operational-db.md) | active | ADR-0004 D4 flag applied to the operational DB | The verify_gold_quality.py --apply step of ADR-0004 D4 ran on 2026-09-09 and its dod_pass=0 flags persist in C:/data/news-scape/monocle.db; OPEN-ITEMS item A3 was stale. |
+| [FACT-agy-keyring-clobber-by-stale-cli-process-and](knowledge/facts/agy-keyring-clobber-by-stale-cli-process-and.md) | active | Agy keyring clobber by stale CLI process and sandbox hooks schema | Worker agy processes inherit Windows Credential Manager gemini:antigravity, so any stale interactive agy session silently overwrites active credentials on its hourly OAuth refresh; sandbox hooks.json only loads from ~/.gemini/config/hooks.json in named-hook schema. |
 | [FACT-article-packets-carry-full-content](knowledge/facts/article-packets-carry-full-content.md) | active | Article packets carry full content | DEFAULT_MAX_TOKENS_PER_ARTICLE is 0 (no cut) since 2026-09-21 because the old 900-token cap dropped 46% of content before the model read it. |
 | [FACT-bronze-raw-missing-was-wrong-cwd](knowledge/facts/bronze-raw-missing-was-wrong-cwd.md) | active | Bronze raw_missing was a wrong cwd | The raw_missing articles of 2026-09-28 to 2026-10-02 were Bronze files written under the repo root data folder by a process with the wrong cwd, not lost data. |
 | [FACT-capture-everything-dedupe-later](knowledge/facts/capture-everything-dedupe-later.md) | active | Capture everything, deduplicate later | The scrape layer fetches every article the source has; dedup and cleaning come after Bronze, never delete, and duplicates keep source and time because frequency is a signal. |
@@ -185,7 +187,6 @@ any governed document; open a body only when its summary is relevant.
 | [None](../.agents/skills/gold-financial-analyst/SKILL.md) | None |  |  |
 | [None](../.agents/skills/harness-auditor/SKILL.md) | None |  |  |
 | [None](../.agents/skills/how/SKILL.md) | None |  |  |
-| [None](../.agents/skills/issue-intake-strategist/SKILL.md) | None |  |  |
 | [None](../.agents/skills/l1-entity-matcher/SKILL.md) | None |  |  |
 | [None](../.agents/skills/materiality-triage/SKILL.md) | None |  |  |
 | [None](../.agents/skills/multi-agent-orchestrator-governance/SKILL.md) | None |  |  |

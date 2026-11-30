@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -30,6 +33,143 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
 DEFAULT_MODEL = "gemini-3.8-flash-low"
 DEFAULT_TIMEOUT_SECONDS = 600
+
+_RESET_RE = re.compile(
+    r"resets?\s+in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?",
+    re.I,
+)
+_SPENDING_LIMIT_RE = re.compile(r"spending\s+limit", re.I)
+_LONG_QUOTA_MINUTES = 5
+_PROTECTED_SANDBOX_NAMES = frozenset({"ops-sentinel"})
+
+
+def _extract_quota_reset(text: str) -> tuple[str, int] | None:
+    """Extract the provider reset duration and rounded-up minutes from a 429 error text.
+
+    Args:
+        text: Raw stderr or stream-json error text.
+
+    Returns:
+        Pair of (normalized duration label, minutes), or None when absent.
+    """
+    m = _RESET_RE.search(text or "")
+    if not m or not any(m.groups()):
+        return None
+    days = int(m.group(1) or 0)
+    hours = int(m.group(2) or 0)
+    mins = int(m.group(3) or 0)
+    secs = int(m.group(4) or 0)
+    total_sec = days * 86400 + hours * 3600 + mins * 60 + secs
+    if total_sec <= 0:
+        return None
+    parts = [
+        f"{val}{unit}"
+        for val, unit in ((days, "d"), (hours, "h"), (mins, "m"), (secs, "s"))
+        if val
+    ]
+    return "".join(parts), max(1, math.ceil(total_sec / 60))
+
+
+def _format_quota_error(raw_text: str) -> str:
+    """Build a quota error message preserving reset duration or billing-cap hints.
+
+    Args:
+        raw_text: Raw stderr or stream-json error text.
+
+    Returns:
+        Formatted error message retaining upstream reset hints for the circuit breaker.
+    """
+    base = "Hạn mức phiên chạm ngưỡng 429 Resource Exhausted."
+    reset = _extract_quota_reset(raw_text)
+    if reset is not None:
+        return f"{base} (Resets in {reset[0]})"
+    if _SPENDING_LIMIT_RE.search(raw_text or ""):
+        return f"{base} (spending limit reached)"
+    return base
+
+
+def _is_long_quota_block(raw_text: str) -> bool:
+    """Report whether a 429 error signals a non-transient quota or billing cap.
+
+    Args:
+        raw_text: Raw stderr or stream-json error text.
+
+    Returns:
+        True when retrying within seconds cannot succeed.
+    """
+    if _SPENDING_LIMIT_RE.search(raw_text or ""):
+        return True
+    reset = _extract_quota_reset(raw_text)
+    return reset is not None and reset[1] >= _LONG_QUOTA_MINUTES
+
+
+def _safe_rmtree(path: Path) -> bool:
+    """Remove a directory tree without raising on missing or read-only files.
+
+    Args:
+        path: Directory to delete.
+
+    Returns:
+        True when the directory no longer exists after cleanup.
+    """
+    if not path.exists():
+        return True
+
+    def _clear_ro(func: Any, target: str, _exc: Any) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    try:
+        shutil.rmtree(path, onerror=_clear_ro)
+    except OSError:
+        return False
+    return not path.exists()
+
+
+def cleanup_stale_profiles(
+    profile_root: Path,
+    work_root: Path,
+    *,
+    max_age_hours: float = 24.0,
+    keep_names: set[str] | None = None,
+) -> int:
+    """Delete expired worker sandbox directories outside protected and active sets.
+
+    Args:
+        profile_root: Root directory containing worker profiles.
+        work_root: Root directory containing worker temp directories.
+        max_age_hours: Minimum directory age in hours before removal.
+        keep_names: Additional directory names to preserve.
+
+    Returns:
+        Total number of directories deleted across both roots.
+    """
+    protected = set(_PROTECTED_SANDBOX_NAMES) | set(keep_names or ())
+    cutoff = time.time() - max(0.0, float(max_age_hours)) * 3600.0
+    removed = 0
+    for root in (profile_root, work_root):
+        if not root.is_dir():
+            continue
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.name in protected:
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            if _safe_rmtree(Path(entry.path)):
+                removed += 1
+    return removed
 
 @dataclass
 class AgyExecutionResult:
@@ -186,18 +326,39 @@ def build_sandbox_profile(
     }
     settings_path.write_text(json.dumps(settings_data, indent=2), encoding="utf-8")
 
-    # Defensive hooks.json that denies every tool call.
-    config_dir = profile_dir / "config"
+    # Defensive hooks.json in the global customization root (~/.gemini/config/hooks.json).
+    # Reading a static payload file avoids cmd.exe / sh quote-escaping differences.
+    config_dir = profile_dir / ".gemini" / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
-    hooks_path = config_dir / "hooks.json"
-    hooks_data = {
-        "hooks": [
+    deny_payload = config_dir / "zero_tool_deny.json"
+    deny_payload.write_text(
+        json.dumps(
             {
-                "event": "PreToolUse",
-                "matcher": "*",
                 "decision": "deny",
-            }
-        ]
+                "reason": "Zero-Tool sandbox denies all tool calls.",
+            },
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    hooks_path = config_dir / "hooks.json"
+    deny_cmd = "type zero_tool_deny.json" if os.name == "nt" else "cat zero_tool_deny.json"
+    hooks_data = {
+        "zero-tool-guard": {
+            "enabled": True,
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": deny_cmd,
+                            "timeout": 5,
+                        }
+                    ],
+                }
+            ],
+        }
     }
     hooks_path.write_text(json.dumps(hooks_data, indent=2), encoding="utf-8")
 
@@ -216,6 +377,7 @@ class AgyRunner:
         work_root: Empty working directory for the child processes.
         model: Pinned model identifier.
         timeout_seconds: Maximum wait time for one call.
+        cleanup_profile: Whether to delete per-batch sandbox directories after execution.
     """
 
     def __init__(
@@ -225,6 +387,7 @@ class AgyRunner:
         work_root: Path | None = None,
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        cleanup_profile: bool = True,
     ):
         """Initialize the AgyRunner with isolated directory settings.
 
@@ -233,12 +396,14 @@ class AgyRunner:
             work_root: Empty working directory outside the code repository.
             model: Model identifier to use.
             timeout_seconds: Maximum time to wait for a response.
+            cleanup_profile: Delete per-batch profile and work directories after completion.
         """
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         self.profile_root = profile_root or (local_app / "news-scape" / "agy_profiles")
         self.work_root = work_root or (local_app / "news-scape" / "agy_work")
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.cleanup_profile = cleanup_profile
 
         self.profile_root.mkdir(parents=True, exist_ok=True)
         self.work_root.mkdir(parents=True, exist_ok=True)
@@ -348,6 +513,52 @@ class AgyRunner:
         work_dir.mkdir(parents=True, exist_ok=True)
         build_sandbox_profile(profile_dir, core_text, work_dir=work_dir)
 
+        res: AgyExecutionResult | None = None
+        try:
+            res = self._execute_sandbox_batch(
+                batch_id=batch_id,
+                task_content=task_content,
+                packet_items=packet_items,
+                out_dir=out_dir,
+                profile_dir=profile_dir,
+                work_dir=work_dir,
+                start_time=start_time,
+                mock_subprocess=mock_subprocess,
+            )
+            return res
+        finally:
+            if self.cleanup_profile:
+                _safe_rmtree(work_dir)
+                if res is None or res.status != "VIOLATION":
+                    _safe_rmtree(profile_dir)
+
+    def _execute_sandbox_batch(
+        self,
+        *,
+        batch_id: str,
+        task_content: str,
+        packet_items: list[dict[str, Any]],
+        out_dir: Path,
+        profile_dir: Path,
+        work_dir: Path,
+        start_time: float,
+        mock_subprocess: Any | None = None,
+    ) -> AgyExecutionResult:
+        """Invoke agy inside the prepared sandbox and classify the response.
+
+        Args:
+            batch_id: Batch identifier.
+            task_content: Raw JSON content of the task packet.
+            packet_items: Article list extracted from the packet.
+            out_dir: Directory that receives the output files.
+            profile_dir: Isolated worker profile directory.
+            work_dir: Empty working directory for the child process.
+            start_time: Epoch timestamp captured when the batch began.
+            mock_subprocess: Mock of the command call, for tests.
+
+        Returns:
+            AgyExecutionResult with status, records, and diagnostics.
+        """
         cmd = [
             resolve_agy(),
             "-p=",
@@ -435,6 +646,8 @@ class AgyRunner:
                 )
             )
             if (is_retryable or is_429) and attempt < max_attempts - 1:
+                if is_429 and _is_long_quota_block(stderr_text):
+                    break
                 sleep_sec = 15 if (is_429 and not mock_subprocess) else (3 if not mock_subprocess else 0.001)
                 time.sleep(sleep_sec)
                 continue
@@ -453,7 +666,7 @@ class AgyRunner:
                     status="QUOTA",
                     exit_code=return_code,
                     latency_seconds=latency,
-                    error_message="Hạn mức phiên chạm ngưỡng 429 Resource Exhausted.",
+                    error_message=_format_quota_error(stderr_text),
                 )
             if (
                 "retryable:true" in err_lower
@@ -554,7 +767,7 @@ class AgyRunner:
                     status="QUOTA",
                     exit_code=return_code,
                     latency_seconds=latency,
-                    error_message="Hạn mức phiên chạm ngưỡng 429 Resource Exhausted.",
+                    error_message=_format_quota_error(err_signal),
                     raw_ref=dump_raw_response(batch_id, stdout_text, stderr_text, raw_response),
                 )
             if (

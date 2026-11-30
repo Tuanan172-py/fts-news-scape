@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import timedelta
@@ -35,6 +36,33 @@ RUNNER_STATUS_MAP = {
     "OK": OK, "PARTIAL": OK, "QUOTA": QUOTA, "TIMEOUT": TIMEOUT, "RETRYABLE": NETWORK,
     "SOFT_FAIL": EMPTY, "VIOLATION": FATAL,
 }
+
+_RESET_RE = re.compile(
+    r"resets?\s+in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?",
+    re.I,
+)
+
+
+def parse_reset_minutes(detail: str) -> int | None:
+    """Parse a provider `Resets in <duration>` hint into rounded-up minutes.
+
+    Args:
+        detail: Error detail returned by a runner or log excerpt.
+
+    Returns:
+        Positive number of minutes, or None when no reset duration is present.
+    """
+    m = _RESET_RE.search(detail or "")
+    if not m or not any(m.groups()):
+        return None
+    days = int(m.group(1) or 0)
+    hours = int(m.group(2) or 0)
+    mins = int(m.group(3) or 0)
+    secs = int(m.group(4) or 0)
+    total_sec = days * 86400 + hours * 3600 + mins * 60 + secs
+    if total_sec <= 0:
+        return None
+    return max(1, math.ceil(total_sec / 60))
 
 
 def classify(text: str) -> str:
@@ -178,12 +206,13 @@ class Breakers:
             return True, s
         return False, s
 
-    def record(self, provider: str, cls: str) -> str | None:
+    def record(self, provider: str, cls: str, detail: str = "") -> str | None:
         """Record one provider call outcome and transition the breaker state.
 
         Args:
             provider: Provider name.
             cls: Outcome class (OK or a failure class).
+            detail: Optional error detail used to extract quota reset hints.
 
         Returns:
             `opened` or `closed` when a transition occurred, otherwise None.
@@ -208,7 +237,16 @@ class Breakers:
             auth_minutes = self.cfg.get("auth_open_minutes")
             trip, minutes = True, (int(auth_minutes) if auth_minutes else None)
         elif cls == QUOTA:
-            trip, minutes = True, int(self.cfg.get("quota_open_minutes", 300))
+            base = int(self.cfg.get("quota_open_minutes", 300))
+            cap = max(base, int(self.cfg.get("quota_max_open_minutes", 360)))
+            reset_min = parse_reset_minutes(detail)
+            if reset_min is not None:
+                minutes = min(max(reset_min, base), cap)
+            elif "spending limit" in (detail or "").lower():
+                minutes = cap
+            else:
+                minutes = min(base * (2 ** min(max(s.consecutive_failures - 1, 0), 4)), cap)
+            trip = True
         elif cls == NETWORK:
             trip = s.consecutive_failures >= int(self.cfg.get("network_trip", 3))
             minutes = int(self.cfg.get("network_open_minutes", 10))
