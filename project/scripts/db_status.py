@@ -38,15 +38,18 @@ def _print(title, rows, cols=None):
 
 
 def main(argv):
+    from src.core.config import resolve_db_path
+
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=load_settings().get("database", {}).get("path", "data/monocle.db"))
+    ap.add_argument("--db", default=None)
     ap.add_argument("--date", help="YYYY-MM-DD (mặc định: hôm nay giờ VN)")
     args = ap.parse_args(argv)
+    db_path = args.db or str(resolve_db_path())
     day = args.date or f"{datetime.now(VN_TZ):%Y-%m-%d}"
 
-    c = sqlite3.connect(args.db)
+    c = sqlite3.connect(db_path)
     c.row_factory = sqlite3.Row
-    print(f"# DB STATUS — {args.db} — ngày {day} (giờ VN)")
+    print(f"# DB STATUS — {db_path} — ngày {day} (giờ VN)")
 
     _print("1) Scraper heartbeat (nhịp tim)",
            _rows(c, "select scraper_name,last_run_ts,status,consecutive_failures cf,cycle_count cyc,"

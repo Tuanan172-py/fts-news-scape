@@ -150,10 +150,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true", help="Xuất JSON thay vì bảng")
     args = ap.parse_args(argv)
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    from src.core.config import get_data_paths, resolve_db_path
+
+    db_path = str(resolve_db_path())
     m = collect(ArticleStore(db_path=db_path))
 
-    l1_dir, gold_dir = Path("data/agent_tasks/l1"), Path("data/agent_tasks")
+    dp = get_data_paths()
+    l1_dir, gold_dir = dp.l1_tasks, dp.agent_tasks
     packets = {
         "l1_single": count_packets(l1_dir, "*.task.json") - count_packets(l1_dir, "l1_batch_*.task.json"),
         "l1_batch": count_packets(l1_dir, "l1_batch_*.task.json"),

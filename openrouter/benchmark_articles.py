@@ -151,15 +151,17 @@ def run_benchmark(models_to_test: list[str]) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
 
     system_instruction = (
-        "Ban la chuyen vien phan tich tin tuc tai chinh chung khoan Viet Nam. "
-        "Doc ky bai bao va tra ve DUY NHAT 1 JSON object co dung schema sau: "
+        "Bạn là chuyên viên phân tích tin tức tài chính chứng khoán Việt Nam. "
+        "Đọc kỹ bài báo và trả về DUY NHẤT 1 JSON object có đúng schema v2-lean sau: "
         "{\n"
-        '  "summary": "Tom tat ngan gon trong 1-2 cau",\n'
+        '  "summary": "Tóm tắt ngắn gọn trong 1-3 câu",\n'
         '  "sentiment": "pos" | "neg" | "neu",\n'
-        '  "materiality_score": so thuc tu 0.0 den 1.0 (do quan trong doi voi co phieu/doanh nghiep),\n'
-        '  "key_points": ["Luan diem 1", "Luan diem 2"]\n'
+        '  "implication": "Hàm ý tác động tới doanh nghiệp, dòng tiền hoặc thị giá (>= 40 ký tự)",\n'
+        '  "key_points": ["Luận điểm 1", "Luận điểm 2"],\n'
+        '  "event_kind": "EARN" | null,\n'
+        '  "horizon": "act" | "gui" | "rec" | null\n'
         "}\n"
-        "BAT BUOC: sentiment chi duoc la pos, neg, hoac neu. Khong duoc them text ben ngoai JSON."
+        "BẮT BUỘC: sentiment chỉ được là pos, neg, hoặc neu. Không thêm text bên ngoài JSON."
     )
 
     print("=" * 80)
@@ -212,7 +214,9 @@ def run_benchmark(models_to_test: list[str]) -> list[dict[str, Any]]:
                 "sentiment": schema_obj.sentiment if schema_obj else None,
                 "expected_sentiment": article["expected_sentiment"],
                 "sentiment_match": (schema_obj.sentiment == article["expected_sentiment"]) if schema_obj else False,
-                "materiality_score": schema_obj.materiality_score if schema_obj else None,
+                "implication": schema_obj.implication if schema_obj else None,
+                "event_kind": schema_obj.event_kind if schema_obj else None,
+                "horizon": schema_obj.horizon if schema_obj else None,
                 "key_points_count": len(schema_obj.key_points) if schema_obj else 0,
                 "summary": schema_obj.summary if schema_obj else None,
                 "raw_response": raw_output[:300] if not schema_valid else None,

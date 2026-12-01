@@ -16,8 +16,10 @@ force_utf8_stdio()
 
 
 def main(argv: list[str]) -> int:
+    from src.core.config import resolve_db_path
+
     limit = int(argv[0]) if argv else 100
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    db_path = str(resolve_db_path())
     store = ArticleStore(db_path=db_path)
     rows = list_drift(store, limit=limit)
     if not rows:

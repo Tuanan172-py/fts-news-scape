@@ -140,9 +140,13 @@ def write_batch_packet(batch_packet: dict, base_dir: str = "data/agent_tasks") -
     Returns:
         Đường dẫn chuỗi tới tệp tin gói tác vụ đã ghi.
     """
-    os.makedirs(base_dir, exist_ok=True)
+    from src.core.config import resolve_data_path
+
+    raw_base = str(base_dir).replace("\\", "/")
+    resolved_base = str(resolve_data_path(base_dir)) if raw_base.startswith("data/") or raw_base == "data" else str(base_dir)
+    os.makedirs(resolved_base, exist_ok=True)
     batch_id = batch_packet.get("batch_id", "batch_01")
-    target_path = os.path.join(base_dir, f"{batch_id}.task.json")
+    target_path = os.path.join(resolved_base, f"{batch_id}.task.json")
     final_path, _ = safe_json_dump(batch_packet, target_path, indent=2)
     return str(final_path)
 

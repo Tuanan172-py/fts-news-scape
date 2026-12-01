@@ -33,28 +33,82 @@ chắt lọc sẵn, giữ nguyên thứ tự gốc trong bài.
 Trả về một mảng JSON, mỗi bài một phần tử, **đúng thứ tự `i` tăng dần**:
 
 ```json
-[{"i":0,"e":[["<chuỗi nguyên văn>","<MÃ NHÓM>"]],"s":"<tóm tắt 1-3 câu>",
- "k":["<luận điểm 1>","<luận điểm 2>"],"im":"<hàm ý thị trường>",
- "sn":"pos|neg|neu","ts":"urg|today|week|month|arch","c":[0,2]}]
+[{"i":0,"e":[["<chuỗi nguyên văn>","<MÃ NHÓM>","P|M","+|-|0"]],
+ "s":"<tóm tắt 1-3 câu>","k":["<luận điểm 1>","<luận điểm 2>"],
+ "im":"<hàm ý thị trường>","sn":"pos|neg|neu","ts":"urg|today|week|month|arch","c":[0,2],
+ "ek":"<MÃ SỰ KIỆN>","hz":"act|gui|rec","qf":[[0,"<CHỈ TIÊU>","<số nguyên văn>","<biến động>"]]}]
 ```
 
 | Khoá | Nội dung | Ràng buộc |
 | --- | --- | --- |
 | `i` | chỉ số bài, chép đúng từ packet | bắt buộc |
-| `e` | mảng cặp `[chuỗi nguyên văn, mã nhóm]` | chuỗi phải là **chuỗi con nguyên văn** của tiêu đề hoặc của một đoạn `p`; riêng nhóm `IND` phát đúng tên ngành chuẩn. Mảng rỗng hợp lệ |
+| `e` | mảng 4-tuple `[chuỗi nguyên văn, mã nhóm, vai trò (P|M), sắc thái (+|-|0)]` (tương thích 2-tuple `[chuỗi nguyên văn, mã nhóm]`) | chuỗi phải là **chuỗi con nguyên văn** của tiêu đề hoặc đoạn `p`; riêng `IND` phát đúng tên ngành chuẩn; `P` = chủ thể chính, `M` = được nhắc tới; `+`/`-`/`0` = tích cực/tiêu cực/trung tính với chính thực thể đó. Mảng rỗng hợp lệ |
 | `s` | tóm tắt 1 đến 3 câu hoàn chỉnh, tiếng Việt có dấu | bắt buộc |
 | `k` | mảng đúng 2 đến 4 luận điểm, **diễn giải bằng lời của bạn** | không chép nguyên văn đoạn gốc; không phát một chuỗi đơn |
 | `im` | hàm ý với doanh thu, lợi nhuận, dòng tiền hoặc thị giá, tiếng Việt có dấu | tối thiểu 40 ký tự |
 | `sn` | `pos` tích cực, `neg` tiêu cực, `neu` trung tính | đúng 1 trong 3 |
 | `ts` | `urg` khẩn, `today` trong ngày, `week` trong tuần, `month` trong tháng, `arch` lưu trữ | đúng 1 trong 5 |
 | `c` | **chỉ số** các đoạn `p` dùng làm chứng cứ, đếm từ 0, ví dụ `[0,2]` | 2 đến 4 số nguyên khác nhau, xếp tăng dần, mỗi số trỏ vào một đoạn có từ 20 ký tự trở lên; bài chỉ có một đoạn đủ dài thì ghi 1 số; không chép nội dung đoạn |
+| `ek` | mã loại sự kiện (tùy chọn, khuyến khích phát khi nhận diện được sự kiện rõ ràng) | đúng 1 trong 12 mã `EVENT_KIND_CODES` bên dưới |
+| `hz` | chân trời thời gian của sự kiện (tùy chọn) | đúng 1 trong `act|gui|rec` |
+| `qf` | mảng các con số định lượng trọng yếu `[p_idx, chỉ_tiêu, chuỗi_số_nguyên_văn, biến_động]` (tùy chọn) | tối đa 4 mục; `p_idx = -1` nếu lấy từ tiêu đề `t`, hoặc `0..N` nếu lấy từ `p[p_idx]`; `chuỗi_số_nguyên_văn` phải là **chuỗi con nguyên văn** của đúng đoạn đó; `biến_động` là chuỗi mô tả biến động hoặc `""` |
 
-Mọi khoá trong bảng đều bắt buộc, không có khoá nào khác. Giá trị ngoài danh sách
-cho phép bị từ chối và bài đó phải làm lại. Không có giá trị mặc định thay cho bạn.
+Tám khoá `i, e, s, k, im, sn, ts, c` là **bắt buộc**; ba khoá `ek, hz, qf` là **tùy chọn** theo chuẩn ADR 0024
+(khuyến khích phát khi bài có sự kiện hoặc số liệu tài chính cụ thể). Không phát khoá nào ngoài 11 khoá này.
+Giá trị ngoài danh sách cho phép bị từ chối và bài đó phải làm lại. Không có giá trị mặc định thay cho bạn.
 
 Không phát `article_id`, không chép lại tiêu đề, không sinh metadata, không sinh
 `categories`, không tự chấm điểm chất lượng. Hệ thống bên ngoài bù toàn bộ phần đó
 với chi phí bằng không. Mỗi trường bạn phát thừa đều là tiền.
+
+## Phân loại sự kiện, chân trời và chỉ tiêu định lượng (ADR 0024)
+
+### Mã loại sự kiện (`ek`)
+
+| Mã | Ý nghĩa |
+| --- | --- |
+| `EARN` | kết quả kinh doanh, doanh thu, lợi nhuận, biên lợi nhuận quý/năm |
+| `DIV_CAP` | cổ tức tiền mặt/cổ phiếu, phát hành tăng vốn, mua lại cổ phiếu quỹ |
+| `MA_OWN` | M&A, mua bán cổ phần lớn, thoái vốn, thay đổi tỷ lệ sở hữu cổ đông lớn |
+| `OPS_PROJ` | dự án đầu tư, mở rộng nhà máy, trúng thầu, ký hợp đồng thương mại |
+| `DEBT_CRED` | trái phiếu doanh nghiệp, vay nợ, tái cấu trúc nợ, xếp hạng tín nhiệm |
+| `REG_LEGAL` | quy định pháp lý, thanh tra, xử phạt thuế/hành chính, tranh chấp tố tụng |
+| `MGMT_GOV` | nhân sự cấp cao (HĐQT/TGĐ), nghị quyết ĐHCĐ, báo cáo quản trị |
+| `MACRO_POL` | chính sách tiền tệ/tài khóa, lãi suất điều hành, tỷ giá, thuế quan, vĩ mô |
+| `ANALYST_REC` | báo cáo phân tích CTCK, khuyến nghị, định giá mục tiêu |
+| `MKT_FLOW` | diễn biến phiên giao dịch, dòng tiền khối ngoại/tự doanh, thanh khoản |
+| `PR_CSR` | truyền thông thương hiệu, giải thưởng, lễ kỷ niệm, tài trợ/an sinh xã hội |
+| `OTHER` | sự kiện tài chính khác không thuộc 11 nhóm trên |
+
+Lưu ý: bài viết chỉ mang tính quảng bá thương hiệu, tài trợ từ thiện hoặc trao giải thưởng không kèm số liệu tài chính phải gán `ek = "PR_CSR"`.
+
+### Chân trời thời gian (`hz`)
+
+| Mã | Ý nghĩa |
+| --- | --- |
+| `act` | sự kiện hoặc số liệu đã diễn ra, đã công bố chính thức |
+| `gui` | kế hoạch, dự báo, mục tiêu hoặc định hướng tương lai |
+| `rec` | diễn biến lặp lại định kỳ hoặc tổng hợp khuyến nghị/nhận định |
+
+### Chỉ tiêu định lượng (`qf`)
+
+Mỗi phần tử có dạng `[p_idx, METRIC, span, delta]`: đặt `p_idx = -1` khi `span` nằm ở tiêu đề `t`, đặt `p_idx = 0..N` khi `span` nằm ở `p[p_idx]`.
+
+| Mã chỉ tiêu | Ý nghĩa |
+| --- | --- |
+| `REV` | doanh thu thuần hoặc tổng doanh thu |
+| `NPAT` | lợi nhuận sau thuế (LNST) |
+| `PBT` | lợi nhuận trước thuế (LNTT) |
+| `EPS` | thu nhập trên mỗi cổ phiếu |
+| `MARGIN` | biên lợi nhuận gộp hoặc biên ròng |
+| `DIV_CASH` | cổ tức tiền mặt (tỷ lệ % hoặc đồng/cp) |
+| `DIV_STOCK` | cổ tức bằng cổ phiếu hoặc thưởng cổ phiếu |
+| `ISSUE_VOL` | khối lượng hoặc giá trị phát hành thêm |
+| `STAKE_TX` | tỷ lệ hoặc khối lượng giao dịch cổ phần/cổ đông lớn |
+| `CAPEX_VAL` | giá trị đầu tư dự án, gói thầu hoặc hợp đồng |
+| `BOND_VAL` | giá trị phát hành, mua lại hoặc dư nợ trái phiếu |
+| `TARGET_PX` | giá mục tiêu hoặc định giá cổ phiếu |
+| `MACRO_RATE` | lãi suất, tỷ giá, CPI, GDP hoặc thuế suất vĩ mô |
 
 ## Mười một mã nhóm thực thể
 
@@ -294,19 +348,20 @@ Packet vào:
 Kết quả ra:
 
 ```json
-[{"i":0,"e":[["Hòa Phát","COM"],["HRC","AST"],["thuế chống bán phá giá","THM"],
-  ["ông Trần Đình Long","PER"],["Vận tải đường bộ & đường sắt","IND"]],
+[{"i":0,"e":[["Hòa Phát","COM","P","+"],["HRC","AST","P","+"],["thuế chống bán phá giá","THM","M","+"],
+  ["ông Trần Đình Long","PER","M","0"],["Vận tải đường bộ & đường sắt","IND","M","0"]],
   "s":"Hòa Phát đạt lợi nhuận sau thuế 3.200 tỷ đồng trong quý 3, tăng 25% so với cùng kỳ nhờ sản lượng HRC và biên lợi nhuận cải thiện.",
   "k":["Biên lợi nhuận gộp mở rộng lên 14,1% nhờ giá bán nội địa được thuế tự vệ hỗ trợ",
        "Sản lượng HRC tăng 32% cho thấy nhu cầu nội địa phục hồi"],
   "im":"Kết quả vượt kỳ vọng củng cố định giá ngắn hạn; cần theo dõi giá HRC quý 4 và tiến độ áp thuế chính thức.",
-  "sn":"pos","ts":"today","c":[0,1]},
- {"i":1,"e":[["VND","TIC"]],
+  "sn":"pos","ts":"today","c":[0,1],"ek":"EARN","hz":"act",
+  "qf":[[-1,"NPAT","tăng 25%","+25%"],[0,"NPAT","3.200 tỷ đồng","+25%"],[1,"MARGIN","14,1%",""]]},
+ {"i":1,"e":[["VND","TIC","P","0"]],
   "s":"VNDirect công bố báo cáo quản trị định kỳ 6 tháng, không có thay đổi nhân sự cấp cao.",
   "k":["Báo cáo mang tính tuân thủ nghĩa vụ công bố thông tin định kỳ",
        "Không có thay đổi nhân sự cấp cao nên không phát sinh rủi ro điều hành"],
   "im":"Không có tác động tới định giá; giá trị chủ yếu nằm ở hồ sơ tuân thủ của doanh nghiệp.",
-  "sn":"neu","ts":"arch","c":[0]}]
+  "sn":"neu","ts":"arch","c":[0],"ek":"MGMT_GOV","hz":"act"}]
 ```
 
 Lưu ý trong ví dụ: ngành `Vận tải đường bộ & đường sắt` **không** xuất hiện nguyên

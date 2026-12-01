@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from src.core.config import resolve_project_path
+from src.core.config import resolve_data_path, resolve_project_path
 import csv
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from src.core.models import VN_TZ
 
+_INIT_RESOLVE_PROJECT_PATH = resolve_project_path
 EXPORT_DIR = "data/exports"
 
 COLUMNS = [
@@ -79,7 +80,12 @@ def query_manifest(
 def _auto_name(today: bool, days: int | None) -> Path:
     stamp = f"{datetime.now(VN_TZ):%Y%m%d}"
     suffix = "-today" if today else (f"-{days}d" if days else "")
-    return Path(resolve_project_path(EXPORT_DIR)) / f"silver-{stamp}{suffix}.csv"
+    base = (
+        Path(resolve_project_path(EXPORT_DIR))
+        if resolve_project_path is not _INIT_RESOLVE_PROJECT_PATH
+        else resolve_data_path(EXPORT_DIR)
+    )
+    return base / f"silver-{stamp}{suffix}.csv"
 
 
 def export_silver_manifest(

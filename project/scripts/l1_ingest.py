@@ -30,7 +30,9 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="Nạp output tra soát của agent L1")
     ap.add_argument("target", nargs="*",
                     help="một hoặc nhiều output.json, hoặc thư mục chứa outputs")
-    ap.add_argument("--task-dir", default="data/agent_tasks/l1", help="Thư mục task packets L1 (mặc định: data/agent_tasks/l1)")
+    from src.core.config import get_data_paths, resolve_db_path
+
+    ap.add_argument("--task-dir", default=None, help="Thư mục task packets L1 (mặc định: <data_dir>/agent_tasks/l1)")
     ap.add_argument("--no-archive", action="store_true", help="Không tự động archive task packet khi DoD pass")
     ap.add_argument("--allow-partial", action="store_true",
                     help="Cho phép bản ghi lẻ trượt DoD khi đã ghi nhận dod_pass=0 vào DB")
@@ -40,8 +42,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Chỉ đếm, không ghi DB")
     args = ap.parse_args(argv)
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
-    runner = L1Runner(ArticleStore(db_path=db_path), task_dir=args.task_dir)
+    task_dir = args.task_dir or str(get_data_paths().l1_tasks)
+    db_path = load_settings().get("database", {}).get("path") or str(resolve_db_path())
+    runner = L1Runner(ArticleStore(db_path=db_path), task_dir=task_dir)
 
     if args.code_first:
         stat = runner.drain_code_first(limit=args.limit, dry_run=args.dry_run)

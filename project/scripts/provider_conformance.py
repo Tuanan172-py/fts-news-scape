@@ -10,14 +10,18 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.agent.conformance import MARGIN, check_against_baseline, score_outputs  # noqa: E402
+from src.core.config import get_data_paths, resolve_asset                          # noqa: E402
 from src.core.stdio import force_utf8_stdio                                      # noqa: E402
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
-OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
-BASELINE_PATH = PROJECT_ROOT / "data" / "conformance" / "baseline_agy.json"
+_INIT_TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
+_INIT_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
+_INIT_BASELINE_PATH = PROJECT_ROOT / "data" / "conformance" / "baseline_agy.json"
+TASK_DIR = _INIT_TASK_DIR
+OUT_DIR = _INIT_OUT_DIR
+BASELINE_PATH = _INIT_BASELINE_PATH
 
 
 def _score(args: argparse.Namespace) -> dict:
@@ -50,12 +54,23 @@ def main(argv=None) -> int:
         p = sub.add_parser(name, help="Ghi mức agy" if name == "baseline" else "So với mức agy")
         p.add_argument("--gold", required=True, help="Tệp bộ vàng JSON: {\"articles\": [...]}")
         p.add_argument("--batches", required=True, help="Mã lô, cách nhau bằng dấu phẩy")
-        p.add_argument("--output-dir", default=str(OUT_DIR))
-        p.add_argument("--task-dir", default=str(TASK_DIR))
-        p.add_argument("--baseline", default=str(BASELINE_PATH))
+        p.add_argument("--output-dir", default=None)
+        p.add_argument("--task-dir", default=None)
+        p.add_argument("--baseline", default=None)
         if name == "check":
             p.add_argument("--margin", type=float, default=MARGIN)
     args = ap.parse_args(argv)
+
+    dp = get_data_paths()
+    if args.output_dir is None:
+        args.output_dir = str(OUT_DIR if Path(OUT_DIR) != _INIT_OUT_DIR else dp.article_outputs)
+    if args.task_dir is None:
+        args.task_dir = str(TASK_DIR if Path(TASK_DIR) != _INIT_TASK_DIR else dp.article_tasks)
+    if args.baseline is None:
+        args.baseline = str(
+            BASELINE_PATH if Path(BASELINE_PATH) != _INIT_BASELINE_PATH
+            else resolve_asset("conformance/baseline_agy.json")
+        )
 
     score = _score(args)
     print(json.dumps(score, ensure_ascii=False, indent=1))

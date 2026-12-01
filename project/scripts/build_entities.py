@@ -747,20 +747,23 @@ def _stats(active_entities, archived_entities, all_codes, comp_name, gics) -> di
 
 
 def main(argv=None) -> int:
+    from src.core.config import get_data_paths
+
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Build entity master list từ dữ liệu FRA - Data")
     ap.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
+    out_dir = args.out or (get_data_paths().root / "entities")
 
     if not args.data_root.exists():
         print(f"[ERR] data-root không tồn tại: {args.data_root}", file=sys.stderr)
         return 2
-    stats = build(args.data_root, args.out)
+    stats = build(args.data_root, out_dir)
     print("== BUILD OK ==")
     print(json.dumps(stats, ensure_ascii=False, indent=2))
-    print(f"\nOutput -> {args.out}")
+    print(f"\nOutput -> {out_dir}")
     return 0
 
 

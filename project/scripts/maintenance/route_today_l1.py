@@ -20,7 +20,9 @@ from src.db.store import ArticleStore
 force_utf8_stdio()
 
 def run_route():
-    db_path = load_settings().get("database", {}).get("path", "C:/data/news-scape/monocle.db")
+    from src.core.config import resolve_db_path
+
+    db_path = str(resolve_db_path())
     store = ArticleStore(db_path=db_path)
     reg = load_registry()
     runner = L1Runner(store, registry=reg)

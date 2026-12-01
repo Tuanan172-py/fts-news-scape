@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.core.stdio import force_utf8_stdio
 from src.db.preflight import resolve_db_path
+from src.ops.config import resolve_paths
 
 force_utf8_stdio()
 
@@ -23,14 +24,42 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 PYTHON_EXE = sys.executable
 
-DATA_DIR = Path(os.environ.get("MONOCLE_DATA_DIR", r"C:\data\news-scape"))
-KILL_SWITCH_PATH = DATA_DIR / "AGY_STOP"
-LOCK_FILE_PATH = DATA_DIR / ".pipeline.lock"
-STANDING_ORDER_PATH = DATA_DIR / "agy_standing_order.yaml"
+_INIT_DATA_DIR = Path((os.environ.get("MONOCLE_DATA_DIR") or "").strip() or r"C:\data\news-scape")
+_INIT_KILL_SWITCH_PATH = _INIT_DATA_DIR / "AGY_STOP"
+_INIT_LOCK_FILE_PATH = _INIT_DATA_DIR / ".pipeline.lock"
+_INIT_STANDING_ORDER_PATH = _INIT_DATA_DIR / "agy_standing_order.yaml"
+DATA_DIR = _INIT_DATA_DIR
+KILL_SWITCH_PATH = _INIT_KILL_SWITCH_PATH
+LOCK_FILE_PATH = _INIT_LOCK_FILE_PATH
+STANDING_ORDER_PATH = _INIT_STANDING_ORDER_PATH
 
 DEFAULT_PENDING_THRESHOLD = 50
 DEFAULT_WAVE_LIMIT = 100
 DEFAULT_BATCH_SIZE = 50
+
+
+def _kill_switch_path() -> Path:
+    if Path(KILL_SWITCH_PATH) != _INIT_KILL_SWITCH_PATH:
+        return Path(KILL_SWITCH_PATH)
+    if Path(DATA_DIR) != _INIT_DATA_DIR:
+        return Path(DATA_DIR) / "AGY_STOP"
+    return resolve_paths().kill_switch
+
+
+def _lock_file_path() -> Path:
+    if Path(LOCK_FILE_PATH) != _INIT_LOCK_FILE_PATH:
+        return Path(LOCK_FILE_PATH)
+    if Path(DATA_DIR) != _INIT_DATA_DIR:
+        return Path(DATA_DIR) / ".pipeline.lock"
+    return resolve_paths().pipeline_lock
+
+
+def _standing_order_path() -> Path:
+    if Path(STANDING_ORDER_PATH) != _INIT_STANDING_ORDER_PATH:
+        return Path(STANDING_ORDER_PATH)
+    if Path(DATA_DIR) != _INIT_DATA_DIR:
+        return Path(DATA_DIR) / "agy_standing_order.yaml"
+    return resolve_paths().standing_order
 
 
 def check_kill_switch() -> bool:
@@ -39,8 +68,9 @@ def check_kill_switch() -> bool:
     Returns:
         True nếu tệp AGY_STOP tồn tại, ngược lại False.
     """
-    if KILL_SWITCH_PATH.exists():
-        print(f"🛑 Phát hiện cờ dừng khẩn cấp tại {KILL_SWITCH_PATH}. Bỏ qua chu kỳ xử lý.")
+    ks = _kill_switch_path()
+    if ks.exists():
+        print(f"🛑 Phát hiện cờ dừng khẩn cấp tại {ks}. Bỏ qua chu kỳ xử lý.")
         return True
     return False
 
@@ -76,13 +106,13 @@ class PipelineLock:
         locked: Trạng thái hiện tại đã giữ khóa hay chưa.
     """
 
-    def __init__(self, lock_path: Path = LOCK_FILE_PATH):
+    def __init__(self, lock_path: Path | None = None):
         """Khởi tạo đối tượng PipelineLock.
 
         Args:
             lock_path: Đường dẫn tệp khóa tiến trình.
         """
-        self.lock_path = lock_path
+        self.lock_path = lock_path if lock_path is not None else _lock_file_path()
         self.locked = False
 
     def acquire(self) -> bool:
@@ -255,7 +285,8 @@ def load_standing_order() -> dict[str, Any]:
     Returns:
         Từ điển dữ liệu chỉ lệnh vận hành.
     """
-    if not STANDING_ORDER_PATH.exists():
+    order_path = _standing_order_path()
+    if not order_path.exists():
         # Mặc định vận hành ở mức L1 nếu chưa cấu hình tệp
         return {
             "level": "L1",
@@ -265,7 +296,7 @@ def load_standing_order() -> dict[str, Any]:
         }
 
     try:
-        lines = STANDING_ORDER_PATH.read_text(encoding="utf-8").splitlines()
+        lines = order_path.read_text(encoding="utf-8").splitlines()
         data: dict[str, Any] = {}
         for line in lines:
             line_str = line.strip()
@@ -410,8 +441,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"CSDL          : {db_path}")
             print(f"Bài đang chờ  : {n_pending} bài")
             print(f"Khung giờ gom : {'CÓ (' + flush_name + ')' if in_flush else 'Không'}")
-            print(f"Khóa tiến trình: {'Đang khóa' if LOCK_FILE_PATH.exists() else 'Sẵn sàng'}")
-            print(f"Kill-Switch   : {'BẬT (AGY_STOP tồn tại)' if KILL_SWITCH_PATH.exists() else 'Tắt'}")
+            print(f"Khóa tiến trình: {'Đang khóa' if _lock_file_path().exists() else 'Sẵn sàng'}")
+            print(f"Kill-Switch   : {'BẬT (AGY_STOP tồn tại)' if _kill_switch_path().exists() else 'Tắt'}")
             print("=" * 70)
             return 0
         except Exception as exc:

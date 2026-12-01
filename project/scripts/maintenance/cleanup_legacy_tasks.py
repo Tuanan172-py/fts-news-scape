@@ -15,11 +15,14 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.core.config import get_data_paths
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PROJECT_ROOT.parent
 SRC_TASKS_DIR = REPO_ROOT / "data" / "agent_tasks"
-ARCHIVE_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "archive" / "legacy_root"
-DB_PATH = Path("C:/data/news-scape/monocle.db")
+ARCHIVE_DIR = get_data_paths().agent_tasks / "archive" / "legacy_root"
 
 
 def cleanup_legacy_root_tasks() -> None:

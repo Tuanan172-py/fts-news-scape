@@ -32,7 +32,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Chỉ đếm, không ghi")
     args = ap.parse_args(argv)
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    from src.core.config import resolve_db_path
+
+    db_path = str(resolve_db_path())
     conn = ArticleStore(db_path=db_path).connect()
     try:
         total = 0

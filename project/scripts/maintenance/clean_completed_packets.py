@@ -25,8 +25,6 @@ from src.db.store import ArticleStore              # noqa: E402
 
 force_utf8_stdio()
 
-TASK_DIR = "data/agent_tasks"
-
 
 def _article_ids(packet_path: Path) -> list[str]:
     """Trích danh sách article_id mà một packet phụ trách.
@@ -61,16 +59,18 @@ def _is_done(conn, article_id: str, is_l1: bool) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from src.core.config import get_data_paths, resolve_db_path
+
     p = argparse.ArgumentParser(description=(__doc__ or "").strip().splitlines()[0])
-    p.add_argument("--task-dir", default=TASK_DIR)
+    p.add_argument("--task-dir", default=None)
     p.add_argument("--db-path", default=None)
     p.add_argument("--apply", action="store_true",
                    help="thực sự xoá; mặc định chỉ liệt kê (an toàn theo mặc định)")
     args = p.parse_args(argv)
 
-    store = ArticleStore(args.db_path or load_settings()["database"]["path"])
+    store = ArticleStore(args.db_path or str(resolve_db_path()))
     conn = store.connect()
-    root = Path(args.task_dir)
+    root = Path(args.task_dir) if args.task_dir else get_data_paths().agent_tasks
     deletable: list[Path] = []
     kept = 0
     unreadable = 0

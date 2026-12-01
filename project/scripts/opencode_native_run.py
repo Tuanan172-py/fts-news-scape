@@ -17,12 +17,31 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.agent.article_contract import CONTRACT_VERSION, validate_record  # noqa: E402
+from src.core.config import get_data_paths  # noqa: E402
+from src.ops.config import resolve_paths  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
-OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
-OPS_DB = Path("C:/data/news-scape/ops.db")
+_INIT_TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
+_INIT_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
+_INIT_OPS_DB = Path("C:/data/news-scape/ops.db")
+TASK_DIR = _INIT_TASK_DIR
+OUT_DIR = _INIT_OUT_DIR
+OPS_DB = _INIT_OPS_DB
 VN_TZ = timezone(timedelta(hours=7))
+
+
+def _task_dir() -> Path:
+    return Path(TASK_DIR) if Path(TASK_DIR) != _INIT_TASK_DIR else get_data_paths().article_tasks
+
+
+def _out_dir() -> Path:
+    return Path(OUT_DIR) if Path(OUT_DIR) != _INIT_OUT_DIR else get_data_paths().article_outputs
+
+
+def _ops_db() -> Path:
+    if Path(OPS_DB) != _INIT_OPS_DB:
+        return Path(OPS_DB)
+    return resolve_paths().ops_db
 
 def log_event(wave_id: str, step: str, kind: str, message: str,
               level: str = "info", data: dict | None = None) -> None:
@@ -36,8 +55,9 @@ def log_event(wave_id: str, step: str, kind: str, message: str,
         level: Muc do (debug/info/warn/error).
         data: Du lieu bo sung da redact.
     """
-    OPS_DB.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(OPS_DB), timeout=30)
+    ops_db = _ops_db()
+    ops_db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(ops_db), timeout=30)
     try:
         con.execute("""CREATE TABLE IF NOT EXISTS ops_events (
           id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, level TEXT NOT NULL,
@@ -68,11 +88,13 @@ def append_records(wave: str, batch_id: str, records: list[dict[str, Any]],
     Returns:
         Bao cao valid/invalid va duong dan tep.
     """
-    task_path = TASK_DIR / f"{batch_id}.task.json"
+    task_dir = _task_dir()
+    out_dir = _out_dir()
+    task_path = task_dir / f"{batch_id}.task.json"
     task = json.loads(task_path.read_text(encoding="utf-8"))
     items = {a["i"]: a for a in task["a"]}
-    out_path = OUT_DIR / f"{batch_id}.output.json"
-    meta_path = OUT_DIR / f"{batch_id}.meta.json"
+    out_path = out_dir / f"{batch_id}.output.json"
+    meta_path = out_dir / f"{batch_id}.meta.json"
     existing: list[dict[str, Any]] = []
     if out_path.exists():
         try:
@@ -117,7 +139,7 @@ def append_records(wave: str, batch_id: str, records: list[dict[str, Any]],
         have.add(i)
         added += 1
     existing.sort(key=lambda r: r["i"])
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    _out_dir().mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(existing, ensure_ascii=False, indent=1), encoding="utf-8")
     status = "OK" if len(existing) >= len(items) else "PARTIAL"
     meta = {"batch_id": batch_id, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -145,12 +167,13 @@ def wave_status(wave: str) -> dict[str, Any]:
     Returns:
         So lieu tong so bai theo tung lo.
     """
-    manifest = json.loads((TASK_DIR / f"wave_{wave}.json").read_text(encoding="utf-8"))
+    manifest = json.loads((_task_dir() / f"wave_{wave}.json").read_text(encoding="utf-8"))
     rows = []
     total = 0
+    out_dir = _out_dir()
     for b in manifest["batches"]:
         bid = b["batch_id"]
-        out = OUT_DIR / f"{bid}.output.json"
+        out = out_dir / f"{bid}.output.json"
         n = 0
         if out.exists():
             try:

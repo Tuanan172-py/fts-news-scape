@@ -12,7 +12,9 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from loguru import logger
 
-from src.core.config import PROJECT_ROOT, resolve_project_path
+from src.core.config import PROJECT_ROOT, resolve_data_dir, resolve_data_path, resolve_project_path
+
+_INIT_RESOLVE_PROJECT_PATH = resolve_project_path
 
 # Bộ lọc header cần giữ lại nhằm đảm bảo vệ sinh dữ liệu bảo mật.
 _HEADER_WHITELIST = ("content-type", "content-length", "last-modified",
@@ -38,7 +40,14 @@ class RawStore:
         Args:
             base_dir: Thư mục gốc Bronze, tuyệt đối hoặc tương đối so với gốc dự án.
         """
-        self.base_dir = str(resolve_project_path(base_dir))
+        if resolve_project_path is not _INIT_RESOLVE_PROJECT_PATH:
+            self.base_dir = str(resolve_project_path(base_dir))
+        else:
+            raw_base = str(base_dir).replace("\\", "/")
+            if raw_base.startswith("data/") or raw_base == "data":
+                self.base_dir = str(resolve_data_path(base_dir))
+            else:
+                self.base_dir = str(resolve_project_path(base_dir))
 
     @staticmethod
     def _portable_path(path: str) -> str:
@@ -50,6 +59,14 @@ class RawStore:
         Returns:
             Đường dẫn tương đối so với gốc dự án khi tệp nằm trong đó, ngược lại giữ nguyên.
         """
+        if resolve_project_path is _INIT_RESOLVE_PROJECT_PATH:
+            data_root = resolve_data_dir()
+            try:
+                rel = os.path.relpath(path, data_root)
+                if os.path.commonpath([os.path.abspath(path), str(data_root)]) == str(data_root):
+                    return os.path.join("data", rel)
+            except ValueError:
+                pass
         try:
             return os.path.relpath(path, PROJECT_ROOT) if os.path.commonpath(
                 [os.path.abspath(path), str(PROJECT_ROOT)]) == str(PROJECT_ROOT) else path

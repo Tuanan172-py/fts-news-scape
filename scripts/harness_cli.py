@@ -16,10 +16,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_PROJECT_DIR = _REPO_ROOT / "project"
+if str(_PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_DIR))
+
+from src.core.config import resolve_harness_db
+
 PROTOCOL_VERSION = "harness-orchestration-v1"
 CURRENT_SCHEMA_VERSION = 4
 DEFAULT_DB_PATH = "harness.db"
-DEFAULT_SCHEMA_DIR = "scripts/schema"
+DEFAULT_SCHEMA_DIR = str(Path(__file__).resolve().parent / "schema")
 
 CAPABILITIES = [
     "intake",
@@ -69,9 +76,51 @@ def is_git_working_tree_dirty() -> bool:
         return False
 
 
-def get_db_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=10.0)
+def get_db_connection(
+    db_path: str | Path | None = None,
+    *,
+    read_only: bool = False,
+    create_if_missing: bool = False,
+) -> sqlite3.Connection:
+    """Mở kết nối SQLite tới `harness.db`, chặn tạo tệp rỗng ngoài ý muốn khi chỉ đọc.
+
+    Args:
+        db_path: Đường dẫn hoặc `:memory:` (mặc định tự phân giải qua `resolve_harness_db`).
+        read_only: True để mở chế độ chỉ đọc `?mode=ro` và báo lỗi nếu thiếu tệp.
+        create_if_missing: True khi khởi tạo DB mới (`init_db`).
+
+    Returns:
+        Đối tượng `sqlite3.Connection`.
+
+    Raises:
+        FileNotFoundError: Khi DB chưa tồn tại hoặc rỗng và không cho phép tạo mới.
+    """
+    if db_path is not None and str(db_path).strip() == ":memory:":
+        conn = sqlite3.connect(":memory:", timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+
+    resolved = resolve_harness_db(db_path)
+    if read_only:
+        if not resolved.is_file() or resolved.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Harness DB not found or empty: {resolved}. "
+                "Run 'python scripts/harness_cli.py init' or pass --db."
+            )
+        conn = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        return conn
+
+    if not create_if_missing and not resolved.is_file():
+        raise FileNotFoundError(
+            f"Harness DB not found: {resolved}. "
+            "Run 'python scripts/harness_cli.py init' or pass --db."
+        )
+
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(resolved), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
@@ -84,7 +133,7 @@ def get_db_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
 # Migration & Init
 # ---------------------------------------------------------------------------
 
-def init_db(db_path: str = DEFAULT_DB_PATH, schema_dir: str = DEFAULT_SCHEMA_DIR) -> dict[str, Any]:
+def init_db(db_path: str | Path | None = None, schema_dir: str = DEFAULT_SCHEMA_DIR) -> dict[str, Any]:
     """Áp dụng tuần tự mọi tệp migration `NNN-*.sql` theo thứ tự số phiên bản.
 
     Args:
@@ -97,7 +146,8 @@ def init_db(db_path: str = DEFAULT_DB_PATH, schema_dir: str = DEFAULT_SCHEMA_DIR
     Raises:
         FileNotFoundError: Khi thư mục schema không có tệp migration nào.
     """
-    conn = get_db_connection(db_path)
+    resolved_str = ":memory:" if str(db_path or "").strip() == ":memory:" else str(resolve_harness_db(db_path))
+    conn = get_db_connection(db_path, create_if_missing=True)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, applied_at TEXT, description TEXT);")
         cur = conn.execute("SELECT version FROM schema_version")
@@ -125,7 +175,7 @@ def init_db(db_path: str = DEFAULT_DB_PATH, schema_dir: str = DEFAULT_SCHEMA_DIR
         conn.commit()
         return {
             "status": "success",
-            "db_path": db_path,
+            "db_path": resolved_str,
             "schema_version": max_version,
             "applied": applied,
         }
@@ -145,8 +195,9 @@ def get_schema_version(conn: sqlite3.Connection) -> int:
 # Query Commands
 # ---------------------------------------------------------------------------
 
-def query_contract(db_path: str = DEFAULT_DB_PATH) -> dict[str, Any]:
-    conn = get_db_connection(db_path)
+def query_contract(db_path: str | Path | None = None) -> dict[str, Any]:
+    resolved_str = ":memory:" if str(db_path or "").strip() == ":memory:" else str(resolve_harness_db(db_path))
+    conn = get_db_connection(db_path, read_only=True)
     try:
         ver = get_schema_version(conn)
         state = "ready" if ver >= 1 else "uninitialized"
@@ -155,15 +206,15 @@ def query_contract(db_path: str = DEFAULT_DB_PATH) -> dict[str, Any]:
             "schema_version": ver,
             "database_state": state,
             "capabilities": CAPABILITIES,
-            "db_path": db_path,
+            "db_path": resolved_str,
             "timestamp": now_iso()
         }
     finally:
         conn.close()
 
 
-def query_matrix(db_path: str = DEFAULT_DB_PATH, active_only: bool = False, summary: bool = False) -> dict[str, Any]:
-    conn = get_db_connection(db_path)
+def query_matrix(db_path: str | Path | None = None, active_only: bool = False, summary: bool = False) -> dict[str, Any]:
+    conn = get_db_connection(db_path, read_only=True)
     try:
         query = "SELECT * FROM story"
         if active_only:
@@ -521,8 +572,8 @@ def cmd_trace(args: argparse.Namespace) -> dict[str, Any]:
 # Audit & Self-Improvement (H4 & H5)
 # ---------------------------------------------------------------------------
 
-def cmd_audit(db_path: str = DEFAULT_DB_PATH, check_codebase: bool = False) -> dict[str, Any]:
-    conn = get_db_connection(db_path)
+def cmd_audit(db_path: str | Path | None = None, check_codebase: bool = False) -> dict[str, Any]:
+    conn = get_db_connection(db_path, read_only=True)
     try:
         checks = {}
         total_penalty = 0.0
@@ -575,7 +626,7 @@ def cmd_audit(db_path: str = DEFAULT_DB_PATH, check_codebase: bool = False) -> d
         if check_codebase:
             try:
                 import importlib.util
-                repo_root = Path(db_path).resolve().parent
+                repo_root = _REPO_ROOT if str(db_path or "").strip() == ":memory:" else resolve_harness_db(db_path).parent
                 audit_script = repo_root / "project" / "scripts" / "maintenance" / "audit_codebase.py"
                 if not audit_script.exists():
                     cli_repo_root = Path(__file__).resolve().parent.parent
@@ -618,8 +669,8 @@ def cmd_audit(db_path: str = DEFAULT_DB_PATH, check_codebase: bool = False) -> d
         conn.close()
 
 
-def cmd_propose(db_path: str = DEFAULT_DB_PATH) -> dict[str, Any]:
-    conn = get_db_connection(db_path)
+def cmd_propose(db_path: str | Path | None = None) -> dict[str, Any]:
+    conn = get_db_connection(db_path, read_only=True)
     try:
         # Group friction by component
         rows = conn.execute(
@@ -740,7 +791,7 @@ def cmd_metric(args: argparse.Namespace) -> dict[str, Any]:
         conn.close()
 
 
-def query_agent_metrics(db_path: str = DEFAULT_DB_PATH, agent: str | None = None) -> dict[str, Any]:
+def query_agent_metrics(db_path: str | Path | None = None, agent: str | None = None) -> dict[str, Any]:
     """Tổng hợp KPI tích lũy theo từng agent từ bảng agent_metrics.
 
     Args:
@@ -750,7 +801,7 @@ def query_agent_metrics(db_path: str = DEFAULT_DB_PATH, agent: str | None = None
     Returns:
         Từ điển gồm danh sách rollup KPI theo agent.
     """
-    conn = get_db_connection(db_path)
+    conn = get_db_connection(db_path, read_only=True)
     try:
         sql = (
             "SELECT agent_id, COUNT(*) AS runs, SUM(items) AS items, "
@@ -920,7 +971,7 @@ def cmd_git_template(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="News-Scape Harness CLI (H2-H5 Durable Layer)")
-    parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to harness.db SQLite file")
+    parser.add_argument("--db", default=None, help="Path to harness.db SQLite file")
     parser.add_argument("--json", action="store_true", help="Output results in raw JSON format")
     
     subparsers = parser.add_subparsers(dest="command", required=True)

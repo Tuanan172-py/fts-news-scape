@@ -30,8 +30,10 @@ def main(argv: list[str]) -> int:
     limit = args.limit_pos if args.limit_pos is not None else args.limit
     domains = args.domains_pos if args.domains_pos else args.domains
 
+    from src.core.config import resolve_db_path
+
     settings = load_settings()
-    db_path = settings.get("database", {}).get("path", "data/monocle.db")
+    db_path = str(resolve_db_path(settings))
     http = HTTPClient(
         rate_limit_delay=settings.get("http", {}).get("rate_limit", 3.0),
         max_retries=settings.get("http", {}).get("max_retries", 3),

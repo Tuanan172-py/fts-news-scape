@@ -21,25 +21,37 @@ if sys.platform == "win32":
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.token_ledger import (                         # noqa: E402
-    latest_snapshots,
-    worker_calls,
-)
-from src.agent.prefix import cached_prefix_tokens          # noqa: E402
+from src.core.config import get_data_paths, resolve_harness_db  # noqa: E402
 from src.db.preflight import probe_write, resolve_db_path  # noqa: E402
-from src.telemetry.dsh_usage import (                      # noqa: E402
-    billed_usd,
-    is_peak,
-    iter_sessions,
-    load_pricing,
-)
 
-DATA_ROOT = PROJECT_ROOT / "data"
-ARTICLE_TASK_DIR = DATA_ROOT / "agent_tasks" / "article"
-USER_OUTPUT_DIR = PROJECT_ROOT.parent / "users" / "output"
+_INIT_DATA_ROOT = PROJECT_ROOT / "data"
+_INIT_ARTICLE_TASK_DIR = _INIT_DATA_ROOT / "agent_tasks" / "article"
+_INIT_USER_OUTPUT_DIR = PROJECT_ROOT.parent / "users" / "output"
+_INIT_HARNESS_DB = PROJECT_ROOT.parent / "harness.db"
+DATA_ROOT = _INIT_DATA_ROOT
+ARTICLE_TASK_DIR = _INIT_ARTICLE_TASK_DIR
+USER_OUTPUT_DIR = _INIT_USER_OUTPUT_DIR
 MANIFEST_YAML = PROJECT_ROOT / "config" / "entities" / "manifest.yaml"
-HARNESS_DB = PROJECT_ROOT.parent / "harness.db"
+HARNESS_DB = _INIT_HARNESS_DB
 PY = '& "C:\\venvs\\news-scape\\Scripts\\python.exe"'
+
+
+def _article_task_dir() -> Path:
+    if Path(ARTICLE_TASK_DIR) != _INIT_ARTICLE_TASK_DIR:
+        return Path(ARTICLE_TASK_DIR)
+    return get_data_paths().article_tasks
+
+
+def _user_output_dir() -> Path:
+    if Path(USER_OUTPUT_DIR) != _INIT_USER_OUTPUT_DIR:
+        return Path(USER_OUTPUT_DIR)
+    return get_data_paths().users_output
+
+
+def _harness_db() -> Path:
+    if Path(HARNESS_DB) != _INIT_HARNESS_DB:
+        return Path(HARNESS_DB)
+    return resolve_harness_db()
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -49,7 +61,9 @@ def get_db_connection() -> sqlite3.Connection:
         Kết nối SQLite ở chế độ `mode=ro`.
     """
     uri = f"file:{resolve_db_path().as_posix()}?mode=ro"
-    return sqlite3.connect(uri, uri=True)
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _local_naive(ts: str) -> datetime:
@@ -72,10 +86,28 @@ def latest_wave() -> dict | None:
     Returns:
         Nội dung tệp `wave_<mã>.json` mới nhất, hoặc None khi chưa có đợt nào.
     """
+    task_dir = _article_task_dir()
+    if not task_dir.exists():
+        return None
+    entries: list[tuple[float, Path]] = []
+    try:
+        with os.scandir(task_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("wave_") and name.endswith(".json"):
+                    try:
+                        entries.append((entry.stat().st_mtime, Path(entry.path)))
+                    except OSError:
+                        continue
+    except OSError:
+        return None
+    if not entries:
+        return None
+    entries.sort(key=lambda x: x[0], reverse=True)
     best = None
-    for p in ARTICLE_TASK_DIR.glob("wave_*.json"):
+    for _, fp in entries[:5]:
         try:
-            m = json.loads(p.read_text(encoding="utf-8"))
+            m = json.loads(fp.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         if m.get("wave") and (best is None
@@ -129,35 +161,98 @@ def wave_state(conn: sqlite3.Connection, manifest: dict) -> dict:
     return st
 
 
+def _ops_excluded_ids(ops_db_path: Path, max_attempts: int) -> tuple[set[str], bool]:
+    """Đọc danh sách bài đang giữ chỗ hoặc hết lượt thử từ `ops.db` ở chế độ chỉ đọc.
+
+    Args:
+        ops_db_path: Đường dẫn tới `ops.db`.
+        max_attempts: Ngưỡng số lần thử tối đa trước khi loại bài.
+
+    Returns:
+        Cặp `(tập_article_id_bị_loại, cờ_tồn_tại_ops_db)`.
+    """
+    if not ops_db_path.exists():
+        return set(), False
+    try:
+        from src.ops.store import RELEASED_WAVE_STATUSES
+
+        conn = sqlite3.connect(f"file:{ops_db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            marks = ",".join("?" * len(RELEASED_WAVE_STATUSES))
+            rows = conn.execute(
+                f"SELECT DISTINCT article_id FROM ops_wave_articles "
+                f"WHERE wave_id IN (SELECT wave_id FROM ops_waves WHERE status NOT IN ({marks})) "
+                "UNION "
+                "SELECT article_id FROM ops_article_attempts WHERE attempts >= ?",
+                (*RELEASED_WAVE_STATUSES, max_attempts),
+            ).fetchall()
+            return {r[0] for r in rows}, True
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — radar chỉ đọc không được chết vì ops.db
+        return set(), False
+
+
 def ops_summary() -> dict | None:
-    """Đọc trạng thái control plane từ `ops.db`, không làm hỏng radar khi chưa cài.
+    """Đọc trạng thái control plane từ `ops.db` ở chế độ chỉ đọc.
 
     Returns:
         Từ điển trạng thái daemon, hoặc None khi chưa có `ops.db`.
     """
     try:
-        from src.ops.breakers import Breakers
-        from src.ops.config import load_config, resolve_paths
+        from src.ops.breakers import BreakerState
+        from src.ops.config import resolve_paths
         from src.ops.order import load_order
-        from src.ops.reports import heartbeat_age_s
-        from src.ops.store import OpsStore
+        from src.ops.store import ACTIVE_WAVE_STATUSES, now_vn, parse_iso
 
         paths = resolve_paths()
         if not paths.ops_db.exists():
             return None
-        store = OpsStore(paths.ops_db)
-        cfg = load_config()
-        age = heartbeat_age_s(store)
-        with store.conn() as c:
-            unsent = c.execute("SELECT COUNT(*) FROM ops_alerts WHERE sent_at IS NULL"
-                               ).fetchone()[0]
-        return {"alive": age is not None and age < 180, "age": age,
+        conn = sqlite3.connect(f"file:{paths.ops_db.as_posix()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            def _state(k: str) -> str | None:
+                row = conn.execute("SELECT value FROM ops_state WHERE key = ?", (k,)).fetchone()
+                return row[0] if row else None
+
+            hb_ts = parse_iso(_state("heartbeat_at"))
+            age = (now_vn() - hb_ts).total_seconds() if hb_ts else None
+            unsent = conn.execute(
+                "SELECT COUNT(*) FROM ops_alerts WHERE sent_at IS NULL"
+            ).fetchone()[0]
+            marks = ",".join("?" * len(ACTIVE_WAVE_STATUSES))
+            active_row = conn.execute(
+                f"SELECT * FROM ops_waves WHERE status IN ({marks}) "
+                "ORDER BY opened_at DESC LIMIT 1",
+                ACTIVE_WAVE_STATUSES,
+            ).fetchone()
+            active = dict(active_row) if active_row is not None else None
+            breaker_rows = conn.execute(
+                "SELECT provider, state, consecutive_failures, last_class, reopen_at, reason "
+                "FROM provider_breakers WHERE state != 'CLOSED'"
+            ).fetchall()
+            open_breakers = [
+                BreakerState(
+                    provider=r["provider"],
+                    state=r["state"],
+                    consecutive_failures=r["consecutive_failures"],
+                    last_class=r["last_class"],
+                    reopen_at=r["reopen_at"],
+                    reason=r["reason"],
+                )
+                for r in breaker_rows
+            ]
+            return {
+                "alive": age is not None and age < 180,
+                "age": age,
                 "level": load_order(paths.standing_order).effective_level(),
-                "paused": store.get_state("paused") == "1",
-                "active": store.active_wave(),
-                "open_breakers": [b for b in Breakers(store, cfg["breaker"]).all()
-                                  if b.state != "CLOSED"],
-                "unsent": unsent}
+                "paused": _state("paused") == "1",
+                "active": active,
+                "open_breakers": open_breakers,
+                "unsent": unsent,
+            }
+        finally:
+            conn.close()
     except Exception:  # noqa: BLE001 — radar không được chết vì tầng vận hành
         return None
 
@@ -172,12 +267,22 @@ def cmd_status(args: argparse.Namespace) -> None:
     Args:
         args: Tham số dòng lệnh đã phân tích.
     """
-    from scripts.article_pack import ANALYZED_L1, is_thin_row, load_candidates
+    from scripts.article_pack import (
+        ANALYZED_L1,
+        date_bounds,
+        load_candidates,
+        thin_ids_for_rows,
+    )
 
+    as_json = bool(getattr(args, "json", False))
+    full_deleted = bool(getattr(args, "full_deleted", False))
     target_date = args.date or f"{datetime.now():%Y-%m-%d}"
-    print("=" * 80)
-    print(f" 🛰️  NEWS-SCAPE PIPELINE RADAR — ARTICLE LANE — [{target_date}]")
-    print("=" * 80)
+    lo, hi = date_bounds(target_date)
+
+    if not as_json:
+        print("=" * 80)
+        print(f" 🛰️  NEWS-SCAPE PIPELINE RADAR — ARTICLE LANE — [{target_date}]")
+        print("=" * 80)
 
     probe = probe_write()
     conn = get_db_connection()
@@ -196,38 +301,97 @@ def cmd_status(args: argparse.Namespace) -> None:
         except ValueError:
             pass
 
-    cur.execute("SELECT count(*) FROM articles WHERE substr(published_at,1,10) = ?",
-                (target_date,))
-    crawled_count = cur.fetchone()[0]
+    # Tổng hợp số liệu theo NGÀY ĐĂNG trong một lần quét CTE theo khoảng chỉ mục.
+    cur.execute(f"""
+        WITH today AS (
+            SELECT url_title_hash FROM articles
+            WHERE published_at >= ? AND published_at < ?
+        )
+        SELECT
+            (SELECT count(*) FROM today),
+            (SELECT count(*) FROM today t WHERE EXISTS (
+                SELECT 1 FROM l1_outputs o
+                WHERE o.article_id = t.url_title_hash AND {ANALYZED_L1}
+            )),
+            (SELECT count(*) FROM today t WHERE EXISTS (
+                SELECT 1 FROM agent_outputs o
+                WHERE o.article_id = t.url_title_hash AND o.dod_pass = 1
+            )),
+            (SELECT count(*) FROM today t WHERE EXISTS (
+                SELECT 1 FROM l1_outputs o
+                WHERE o.article_id = t.url_title_hash AND o.l1_source = 'inherited'
+            )),
+            (SELECT max(o.created_at) FROM today t
+             CROSS JOIN agent_outputs o ON o.article_id = t.url_title_hash
+             WHERE o.dod_pass = 1)
+    """, (lo, hi))
+    crawled_count, l1_cov, gold_cov, inherited_today, last_gold_ts = cur.fetchone()
+    covered = {"l1_outputs": int(l1_cov or 0), "agent_outputs": int(gold_cov or 0)}
+    inherited_today = int(inherited_today or 0)
 
-    # Độ phủ theo NGÀY ĐĂNG, cùng định nghĩa với `handoff.py`. Bản code-first không
-    # tính là đã phân tích.
-    covered = {}
-    for table, cond in (("l1_outputs", ANALYZED_L1), ("agent_outputs", "o.dod_pass = 1")):
-        cur.execute(f"""
-            SELECT count(distinct o.article_id) FROM {table} o
-            JOIN articles a ON a.url_title_hash = o.article_id
-            WHERE substr(a.published_at,1,10) = ? AND {cond}
-        """, (target_date,))
-        covered[table] = cur.fetchone()[0]
+    # Cùng một câu truy vấn với bước đóng gói, tách bài mỏng song song và đối chiếu ops.db.
+    _candidates = load_candidates(
+        conn, date=target_date, limit=1_000_000,
+        only_pending=True, exclude_thin=False, with_content=False,
+    )
+    thin_ids = thin_ids_for_rows(conn, _candidates)
+    thin_today = len(thin_ids)
+    non_thin_ids = {
+        (r["article_id"] if isinstance(r, (sqlite3.Row, dict)) else r[0])
+        for r in _candidates
+    } - thin_ids
+    pending_total = len(non_thin_ids)
 
-    # Cùng một câu truy vấn với bước đóng gói, nên số "chờ phân tích" ở đây đúng bằng
-    # số bài mà `article_run.py --date` sẽ lấy. Bài mỏng (không đủ hai đoạn đạt độ
-    # dài trích dẫn) bị packer loại nên đếm riêng, không gộp vào chờ.
-    _candidates = load_candidates(conn, date=target_date, limit=1_000_000,
-                                  only_pending=True, exclude_thin=False)
-    _thin = [r for r in _candidates if is_thin_row(r)]
-    pending_today = len(_candidates) - len(_thin)
-    thin_today = len(_thin)
+    excluded_all: set[str] = set()
+    ops_exists = False
+    try:
+        from src.ops.config import load_config, resolve_paths
+
+        _ops_paths = resolve_paths()
+        _max_att = int(load_config().get("wave", {}).get("max_attempts_per_article", 2))
+        excluded_all, ops_exists = _ops_excluded_ids(_ops_paths.ops_db, _max_att)
+    except Exception:  # noqa: BLE001
+        excluded_all, ops_exists = set(), False
+
+    excluded_today = len(non_thin_ids & excluded_all)
+    pending_today = len(non_thin_ids - excluded_all)
 
     source_deleted = "(metadata_json LIKE '%\"source_deleted\": true%' " \
                      "OR metadata_json LIKE '%\"source_deleted\":true%')"
-    cur.execute(f"SELECT count(1) FROM articles WHERE substr(published_at,1,10) = ? "
-                f"AND {source_deleted}", (target_date,))
-    source_deleted_count = cur.fetchone()[0]
-    # Bài bị xóa thường được PHÁT HIỆN muộn hơn ngày đăng, nên kèm tổng tích lũy.
-    cur.execute(f"SELECT count(1) FROM articles WHERE {source_deleted}")
-    source_deleted_total = cur.fetchone()[0]
+    # Tăng vọt 404/410 tập trung ở MỘT domain hầu như luôn là site đổi cấu trúc URL
+    # hoặc selector chứ không phải tin bị gỡ thật. Mặc định gộp chung cửa sổ 3 ngày
+    # để chỉ đọc `metadata_json` một lượt duy nhất (< 5s).
+    if full_deleted:
+        cur.execute(f"""
+            SELECT source_domain, sum(CASE WHEN {source_deleted} THEN 1 ELSE 0 END), count(1)
+            FROM articles WHERE published_at >= ? AND published_at < ? GROUP BY source_domain
+        """, (lo, hi))
+        deleted_by_domain = [(r[0], int(r[1] or 0), int(r[2] or 0)) for r in cur.fetchall() if r[1]]
+        source_deleted_count = sum(r[1] for r in deleted_by_domain)
+        cur.execute(f"SELECT count(1) FROM articles WHERE {source_deleted}")
+        source_deleted_total = int(cur.fetchone()[0])
+        deleted_scope_label = "tổng tích lũy"
+    else:
+        since_3d = (datetime.strptime(target_date[:10], "%Y-%m-%d").date() - timedelta(days=3)).isoformat()
+        cur.execute(f"""
+            SELECT source_domain,
+                   (published_at >= ?) AS is_today,
+                   sum(CASE WHEN {source_deleted} THEN 1 ELSE 0 END),
+                   count(1)
+            FROM articles
+            WHERE published_at >= ? AND published_at < ?
+            GROUP BY source_domain, is_today
+        """, (lo, since_3d, hi))
+        deleted_by_domain = []
+        source_deleted_count = 0
+        source_deleted_total = 0
+        for dom, is_today, n_del, n_tot in cur.fetchall():
+            nd = int(n_del or 0)
+            source_deleted_total += nd
+            if is_today and nd:
+                source_deleted_count += nd
+                deleted_by_domain.append((dom, nd, int(n_tot or 0)))
+        deleted_scope_label = "3 ngày gần nhất"
 
     # Sổ lỗi derive Bronze→Silver (ADR 0007). Dead-letter là nội dung không bao giờ
     # tới được bước phân tích hay người dùng.
@@ -261,16 +425,13 @@ def cmd_status(args: argparse.Namespace) -> None:
     # Trùng lặp theo cụm câu chuyện (ADR 0016) và tín hiệu chú ý bất thường của phiên gần nhất.
     try:
         cur.execute("""
-            SELECT cm.role, count(1) FROM cluster_members cm
-            JOIN articles a ON a.url_title_hash = cm.article_id
-            WHERE substr(a.published_at,1,10) = ? GROUP BY cm.role
-        """, (target_date,))
+            SELECT cm.role, count(1)
+            FROM articles a
+            CROSS JOIN cluster_members cm ON cm.article_id = a.url_title_hash
+            WHERE a.published_at >= ? AND a.published_at < ?
+            GROUP BY cm.role
+        """, (lo, hi))
         dup_roles = {r[0]: r[1] for r in cur.fetchall()}
-        cur.execute("""
-            SELECT count(1) FROM l1_outputs o JOIN articles a ON a.url_title_hash = o.article_id
-            WHERE o.l1_source = 'inherited' AND substr(a.published_at,1,10) = ?
-        """, (target_date,))
-        inherited_today = int(cur.fetchone()[0])
         cur.execute("""
             SELECT trade_date, entity_id, ama_z, n_articles, n_sources FROM signal_daily
             WHERE trade_date = (SELECT max(trade_date) FROM signal_daily)
@@ -279,106 +440,14 @@ def cmd_status(args: argparse.Namespace) -> None:
         """)
         attention = cur.fetchall()
     except sqlite3.OperationalError:
-        dup_roles, inherited_today, attention = {}, 0, []
-
-    # Tăng vọt 404/410 tập trung ở MỘT domain hầu như luôn là site đổi cấu trúc URL
-    # hoặc selector chứ không phải tin bị gỡ thật.
-    cur.execute(f"""
-        SELECT source_domain, sum(CASE WHEN {source_deleted} THEN 1 ELSE 0 END), count(1)
-        FROM articles WHERE substr(published_at,1,10) = ? GROUP BY source_domain
-    """, (target_date,))
-    deleted_by_domain = [(r[0], r[1], r[2]) for r in cur.fetchall() if r[1]]
-
-    cur.execute("""
-        SELECT max(o.created_at) FROM agent_outputs o
-        JOIN articles a ON a.url_title_hash = o.article_id
-        WHERE substr(a.published_at,1,10) = ? AND o.dod_pass = 1
-    """, (target_date,))
-    last_gold_ts = cur.fetchone()[0]
+        dup_roles, attention = {}, []
 
     manifest = latest_wave()
     wave = wave_state(conn, manifest) if manifest else None
     conn.close()
 
-    pct = (100.0 * covered["l1_outputs"] / crawled_count) if crawled_count else 0.0
-    print("1. DỮ LIỆU TẠI KHO")
-    print(f"   • Bài đăng trong ngày            : {crawled_count:,}")
-    print(f"   • Đã phân tích (mô hình, đạt)    : {covered['l1_outputs']:,}/{crawled_count:,} "
-          f"({pct:.1f}%) · nội dung đạt {covered['agent_outputs']:,}")
-    print(f"   • Chờ phân tích                  : {pending_today:,} bài có gói Silver, "
-          f"chưa được mô hình phân tích (bản code-first không tính)")
-    if thin_today:
-        print(f"   • Bài mỏng chờ Silver             : {thin_today:,} bài không đủ hai "
-              f"đoạn đạt độ dài trích dẫn, packer loại khỏi đợt (không tốn token)")
-    print(f"   • Bài bị nguồn xóa (404/410)     : {source_deleted_count:,} bài đăng hôm nay / "
-          f"{source_deleted_total:,} tổng tích lũy")
-    _silver_tag = "🟢" if not (silver_blocking or silver_dead) else (
-        "🔴" if silver_dead else "🟡")
-    print(f"   • Bronze kẹt ở Silver (ADR 0007) : {_silver_tag} {silver_blocking:,} đang chặn "
-          f"watermark / {silver_dead:,} dead-letter")
-    if coverage:
-        red_cov = [(d, 100.0 * m / r) for d, r, m in coverage if r and 100.0 * m / r > 2.0]
-        cov_tag = "🔴" if red_cov else "🟢"
-        worst = ", ".join(f"{d.split('.')[0]} thiếu {p:.0f}%" for d, p in
-                          sorted(red_cov, key=lambda x: -x[1])[:4]) or "đủ trong ngưỡng 2%"
-        print(f"   • Độ phủ thu thập (2 ngày)       : {cov_tag} {worst} · chờ cào bù "
-              f"{capture_pending:,}")
-    else:
-        print("   • Độ phủ thu thập                : ⚪ chưa đối chiếu sitemap "
-              "(scripts/capture_reconcile.py reconcile)")
-    if dup_roles:
-        print(f"   • Trùng lặp trong ngày           : {dup_roles.get('copy', 0):,} bài chép "
-              f"(đã kế thừa {inherited_today:,}) · {dup_roles.get('candidate', 0):,} bài cùng sự kiện")
-    if attention:
-        top = ", ".join(f"{r[1].split(':')[-1]} z={r[2]:.0f} ({r[3]} bài/{r[4]} nguồn)"
-                        for r in attention)
-        print(f"   • Chú ý bất thường (phiên {attention[0][0]}): {top}")
-    if scrape_delay_minutes is not None:
-        delay_str = (f"{scrape_delay_minutes} phút" if scrape_delay_minutes < 60
-                     else f"{scrape_delay_minutes // 60}h {scrape_delay_minutes % 60}m")
-        freshness_tag = ("🟢 Tươi mới" if scrape_delay_minutes <= 30 else
-                         "🟡 Chậm nhẹ" if scrape_delay_minutes <= 120 else
-                         "🔴 Gián đoạn / Khoảng trống đêm")
-        print(f"   • Độ tươi cào tin                : {freshness_tag} (cách đây {delay_str})")
-    print(f"   • Cơ sở dữ liệu                  : {'✅' if probe.ok else '❌'} {probe.reason} "
-          f"— {probe.path}")
-    print()
-
-    print("2. ĐỢT ARTICLE LANE GẦN NHẤT")
-    if wave:
-        n = wave["n"] or 1
-        print(f"   • Mã đợt      : {wave['wave']} (đóng gói {wave['created_at']}) · "
-              f"{wave['n']:,} bài · {wave['batches']} lô gồm cả lô vá")
-        print(f"   • Đầu ra      : {wave['have']}/{wave['batches']} lô · nhận "
-              f"{wave['received']:,}/{wave['n']:,} bài")
-        print(f"   • Vào DB      : nhận diện {wave['l1_ok']:,} ({wave['l1_ok'] / n:.1%}) · "
-              f"nội dung {wave['gold_ok']:,} ({wave['gold_ok'] / n:.1%})")
-        print(f"   • Trạng thái  : {wave['phase']}")
-    else:
-        print("   • Chưa có đợt nào được đóng gói.")
-    print()
-
     ops = ops_summary()
-    print("3. VẬN HÀNH TỰ CHỦ (ops_daemon, ADR 0012)")
-    if ops is None:
-        print("   • Chưa cài: python scripts/ops_daemon.py once · scripts/ops_install.ps1")
-    else:
-        alive = ("🟢 sống" if ops["alive"] else
-                 (f"🔴 im lặng {ops['age'] / 60:.0f} phút" if ops["age"] is not None
-                  else "⚪ chưa chạy"))
-        print(f"   • Daemon      : {alive} · mức {ops['level']}"
-              f"{' · TẠM DỪNG' if ops['paused'] else ''}")
-        if ops["active"]:
-            a = ops["active"]
-            print(f"   • Đợt tự động : {a['wave_id']} · {a['status']}/{a['step']}")
-        for b in ops["open_breakers"]:
-            print(f"   • Breaker     : {b.provider} {b.state} ({b.reason}) mở lại "
-                  f"{b.reopen_at or 'khi reset'}")
-        print(f"   • Cảnh báo    : {ops['unsent']} chưa gửi · bảng điều khiển: "
-              f"python scripts/ops_console.py")
-    print()
 
-    print("4. ĐIỂM CHẠM & LỆNH KẾ TIẾP")
     recs: list[tuple[str, str, str]] = []
     daemon_owns_waves = bool(ops and ops["alive"] and ops["level"] != "L0"
                              and not ops["paused"])
@@ -444,7 +513,7 @@ def cmd_status(args: argparse.Namespace) -> None:
                      f"--limit {pending_today}"))
 
     if not wave_open and covered["agent_outputs"]:
-        files = list(USER_OUTPUT_DIR.glob(f"*/{target_date}.xlsx"))
+        files = list(_user_output_dir().glob(f"*/{target_date}.xlsx"))
         newest = max((f.stat().st_mtime for f in files), default=0.0)
         stale = False
         if files and last_gold_ts:
@@ -461,6 +530,115 @@ def cmd_status(args: argparse.Namespace) -> None:
     if not recs:
         recs.append(("INFO", "Ngày này đã xử lý và giao hàng xong.", "Không cần thao tác thêm."))
 
+    if as_json:
+        payload = {
+            "date": target_date,
+            "crawled_count": crawled_count,
+            "l1_covered": covered["l1_outputs"],
+            "gold_covered": covered["agent_outputs"],
+            "pending_eligible": pending_today,
+            "pending_total": pending_total,
+            "thin_today": thin_today,
+            "ops_excluded_today": excluded_today,
+            "ops_excluded_total": len(excluded_all),
+            "ops_db_exists": ops_exists,
+            "source_deleted_today": source_deleted_count,
+            "source_deleted_window_count": source_deleted_total,
+            "source_deleted_scope": deleted_scope_label,
+            "silver_blocking": silver_blocking,
+            "silver_dead": silver_dead,
+            "capture_pending": capture_pending,
+            "raw_lost": raw_lost,
+            "inherited_today": inherited_today,
+            "scrape_delay_minutes": scrape_delay_minutes,
+            "wave": wave,
+            "recommendations": [
+                {"priority": p, "description": d, "command": c}
+                for p, d, c in recs
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    pct = (100.0 * covered["l1_outputs"] / crawled_count) if crawled_count else 0.0
+    print("1. DỮ LIỆU TẠI KHO")
+    print(f"   • Bài đăng trong ngày            : {crawled_count:,}")
+    print(f"   • Đã phân tích (mô hình, đạt)    : {covered['l1_outputs']:,}/{crawled_count:,} "
+          f"({pct:.1f}%) · nội dung đạt {covered['agent_outputs']:,}")
+    excl_suffix = f" (đang giữ chỗ/hết lượt trong ops.db: {excluded_today:,})" if ops_exists else ""
+    print(f"   • Chờ phân tích (khả dụng cho đợt): {pending_today:,} bài có gói Silver, "
+          f"chưa được mô hình phân tích (bản code-first không tính){excl_suffix}")
+    if thin_today:
+        print(f"   • Bài mỏng chờ Silver             : {thin_today:,} bài không đủ hai "
+              f"đoạn đạt độ dài trích dẫn, packer loại khỏi đợt (không tốn token)")
+    print(f"   • Bài bị nguồn xóa (404/410)     : {source_deleted_count:,} bài đăng hôm nay / "
+          f"{source_deleted_total:,} ({deleted_scope_label})")
+    _silver_tag = "🟢" if not (silver_blocking or silver_dead) else (
+        "🔴" if silver_dead else "🟡")
+    print(f"   • Bronze kẹt ở Silver (ADR 0007) : {_silver_tag} {silver_blocking:,} đang chặn "
+          f"watermark / {silver_dead:,} dead-letter")
+    if coverage:
+        red_cov = [(d, 100.0 * m / r) for d, r, m in coverage if r and 100.0 * m / r > 2.0]
+        cov_tag = "🔴" if red_cov else "🟢"
+        worst = ", ".join(f"{d.split('.')[0]} thiếu {p:.0f}%" for d, p in
+                          sorted(red_cov, key=lambda x: -x[1])[:4]) or "đủ trong ngưỡng 2%"
+        print(f"   • Độ phủ thu thập (2 ngày)       : {cov_tag} {worst} · chờ cào bù "
+              f"{capture_pending:,}")
+    else:
+        print("   • Độ phủ thu thập                : ⚪ chưa đối chiếu sitemap "
+              "(scripts/capture_reconcile.py reconcile)")
+    if dup_roles:
+        print(f"   • Trùng lặp trong ngày           : {dup_roles.get('copy', 0):,} bài chép "
+              f"(đã kế thừa {inherited_today:,}) · {dup_roles.get('candidate', 0):,} bài cùng sự kiện")
+    if attention:
+        top = ", ".join(f"{r[1].split(':')[-1]} z={r[2]:.0f} ({r[3]} bài/{r[4]} nguồn)"
+                        for r in attention)
+        print(f"   • Chú ý bất thường (phiên {attention[0][0]}): {top}")
+    if scrape_delay_minutes is not None:
+        delay_str = (f"{scrape_delay_minutes} phút" if scrape_delay_minutes < 60
+                     else f"{scrape_delay_minutes // 60}h {scrape_delay_minutes % 60}m")
+        freshness_tag = ("🟢 Tươi mới" if scrape_delay_minutes <= 30 else
+                         "🟡 Chậm nhẹ" if scrape_delay_minutes <= 120 else
+                         "🔴 Gián đoạn / Khoảng trống đêm")
+        print(f"   • Độ tươi cào tin                : {freshness_tag} (cách đây {delay_str})")
+    print(f"   • Cơ sở dữ liệu                  : {'✅' if probe.ok else '❌'} {probe.reason} "
+          f"— {probe.path}")
+    print()
+
+    print("2. ĐỢT ARTICLE LANE GẦN NHẤT")
+    if wave:
+        n = wave["n"] or 1
+        print(f"   • Mã đợt      : {wave['wave']} (đóng gói {wave['created_at']}) · "
+              f"{wave['n']:,} bài · {wave['batches']} lô gồm cả lô vá")
+        print(f"   • Đầu ra      : {wave['have']}/{wave['batches']} lô · nhận "
+              f"{wave['received']:,}/{wave['n']:,} bài")
+        print(f"   • Vào DB      : nhận diện {wave['l1_ok']:,} ({wave['l1_ok'] / n:.1%}) · "
+              f"nội dung {wave['gold_ok']:,} ({wave['gold_ok'] / n:.1%})")
+        print(f"   • Trạng thái  : {wave['phase']}")
+    else:
+        print("   • Chưa có đợt nào được đóng gói.")
+    print()
+
+    print("3. VẬN HÀNH TỰ CHỦ (ops_daemon, ADR 0012)")
+    if ops is None:
+        print("   • Chưa cài: python scripts/ops_daemon.py once · scripts/ops_install.ps1")
+    else:
+        alive = ("🟢 sống" if ops["alive"] else
+                 (f"🔴 im lặng {ops['age'] / 60:.0f} phút" if ops["age"] is not None
+                  else "⚪ chưa chạy"))
+        print(f"   • Daemon      : {alive} · mức {ops['level']}"
+              f"{' · TẠM DỪNG' if ops['paused'] else ''}")
+        if ops["active"]:
+            a = ops["active"]
+            print(f"   • Đợt tự động : {a['wave_id']} · {a['status']}/{a['step']}")
+        for b in ops["open_breakers"]:
+            print(f"   • Breaker     : {b.provider} {b.state} ({b.reason}) mở lại "
+                  f"{b.reopen_at or 'khi reset'}")
+        print(f"   • Cảnh báo    : {ops['unsent']} chưa gửi · bảng điều khiển: "
+              f"python scripts/ops_console.py")
+    print()
+
+    print("4. ĐIỂM CHẠM & LỆNH KẾ TIẾP")
     for priority, desc, cmd in recs:
         icon = "🔴" if priority == "HIGH" else ("🟡" if priority == "MEDIUM" else "🟢")
         print(f"   {icon} [{priority}] {desc}")
@@ -497,9 +675,10 @@ def _ledger_rows(date: str | None, wave: str | None) -> list[sqlite3.Row]:
     Returns:
         Danh sách dòng sổ cái, rỗng khi chưa có sổ cái hoặc không dòng nào khớp.
     """
-    if not HARNESS_DB.exists():
+    hdb = _harness_db()
+    if not hdb.exists():
         return []
-    conn = sqlite3.connect(f"file:{HARNESS_DB.as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{hdb.as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         if wave:
@@ -522,6 +701,8 @@ def _ledger_rows(date: str | None, wave: str | None) -> list[sqlite3.Row]:
     # Sổ cái ghi ảnh chụp tích luỹ cho mỗi đợt, nên phải khử trước khi cộng. Dùng
     # chung đúng một định nghĩa với `token_ledger.py` để hai công cụ không bao giờ
     # nói hai con số khác nhau về cùng một đợt.
+    from scripts.token_ledger import latest_snapshots
+
     return latest_snapshots(rows)
 
 
@@ -541,6 +722,9 @@ def cmd_token(args: argparse.Namespace) -> None:
     Args:
         args: Tham số dòng lệnh đã phân tích.
     """
+    from scripts.token_ledger import worker_calls
+    from src.agent.prefix import cached_prefix_tokens
+    from src.telemetry.dsh_usage import billed_usd, is_peak, iter_sessions, load_pricing
     target_date = args.date or f"{datetime.now():%Y-%m-%d}"
     wave = getattr(args, "wave", None)
     scope = f"đợt {wave}" if wave else f"ngày {target_date}"
@@ -749,6 +933,12 @@ def main() -> None:
     # Lệnh status
     p_status = subparsers.add_parser("status", help="Truy vấn điểm chạm hiện tại và đề xuất hành động kế tiếp.")
     p_status.add_argument("--date", help="Ngày cần quan sát (YYYY-MM-DD), mặc định là hôm nay.")
+    p_status.add_argument("--json", action="store_true", help="Xuất trạng thái dạng JSON.")
+    p_status.add_argument(
+        "--full-deleted",
+        action="store_true",
+        help="Quét toàn bộ lịch sử bài bị nguồn xóa thay vì 3 ngày gần nhất.",
+    )
 
     # Lệnh token
     p_token = subparsers.add_parser("token", help="Đo lường token burn và đánh giá tiết kiệm chi phí.")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,8 @@ from src.agent.entities import _fold, load_registry, strip_legal_affixes
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_KG_PATH = PROJECT_ROOT / "config" / "entities" / "knowledge_graph.yaml"
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 _HONORIFIC_STRIP_RE = re.compile(
     r"^(?:ông|bà|anh|chị|chủ\s+tịch|phó\s+chủ\s+tịch|tổng\s+giám\s+đốc|phó\s+tổng\s+giám\s+đốc"
@@ -38,6 +41,11 @@ def strip_person_honorifics(surface: str) -> str:
     return s
 
 
+def _today_vn() -> str:
+    """Trả về ngày hiện tại theo múi giờ Việt Nam (UTC+7) định dạng YYYY-MM-DD."""
+    return datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+
+
 def _date_in_range(as_of: str | None, valid_from: str | None, valid_to: str | None) -> bool:
     """Kiểm tra mốc thời gian bài viết có nằm trong khoảng hiệu lực của quan hệ hay không.
 
@@ -47,14 +55,21 @@ def _date_in_range(as_of: str | None, valid_from: str | None, valid_to: str | No
         valid_to: Ngày kết thúc hiệu lực (YYYY-MM-DD hoặc None).
 
     Returns:
-        True nếu mốc thời gian nằm trong khoảng hiệu lực hoặc không chỉ định mốc.
+        True nếu mốc thời gian nằm trong khoảng hiệu lực.
     """
-    if not as_of or len(str(as_of).strip()) < 10:
-        return valid_to is None
-    d = str(as_of).strip()[:10]
-    if valid_from and d < str(valid_from)[:10]:
+    vf_str = str(valid_from).strip() if valid_from is not None else ""
+    vt_str = str(valid_to).strip() if valid_to is not None else ""
+    s = str(as_of).strip() if as_of is not None else ""
+    if not _ISO_DATE_RE.match(s):
+        if vt_str:
+            return False
+        if vf_str and _ISO_DATE_RE.match(vf_str):
+            return _today_vn() >= vf_str[:10]
+        return True
+    d = s[:10]
+    if vf_str and _ISO_DATE_RE.match(vf_str) and d < vf_str[:10]:
         return False
-    if valid_to and d > str(valid_to)[:10]:
+    if vt_str and _ISO_DATE_RE.match(vt_str) and d > vt_str[:10]:
         return False
     return True
 
@@ -74,7 +89,7 @@ class FinancialKG:
         """
         self.doc = doc or {}
         self._person_index: dict[str, dict[str, Any]] = {}
-        self._enterprise_index: dict[str, tuple[str, str]] = {}
+        self._enterprise_index: dict[str, list[tuple[str, str, str | None, str | None]]] = {}
         self._value_chain_by_trigger: dict[str, list[dict[str, Any]]] = {}
 
         for p in self.doc.get("persons") or []:
@@ -90,14 +105,17 @@ class FinancialKG:
             sub_id = sub.get("id") or "SUB"
             if not parent_eid:
                 continue
+            vf = sub.get("valid_from")
+            vt = sub.get("valid_to")
+            entry = (parent_eid, f"kg_1hop:{sub_id}->OWNED_BY->{parent_eid}", vf, vt)
             names = [sub.get("canonical_name") or ""] + list(sub.get("aliases") or [])
+            seen_keys: set[str] = set()
             for name in names:
                 for cand in (name, strip_legal_affixes(name)):
                     key = _fold(cand)
-                    if key:
-                        self._enterprise_index.setdefault(
-                            key, (parent_eid, f"kg_1hop:{sub_id}->OWNED_BY->{parent_eid}")
-                        )
+                    if key and key not in seen_keys:
+                        seen_keys.add(key)
+                        self._enterprise_index.setdefault(key, []).append(entry)
 
         for prj in self.doc.get("projects") or []:
             prj_id = prj.get("id") or "PRJ"
@@ -107,14 +125,16 @@ class FinancialKG:
             primary_stakeholder = stakeholders[0].get("entity_id")
             if not primary_stakeholder:
                 continue
+            vf = stakeholders[0].get("valid_from") or prj.get("valid_from")
+            vt = stakeholders[0].get("valid_to") or prj.get("valid_to")
+            entry = (primary_stakeholder, f"kg_1hop:{prj_id}->PROJECT->{primary_stakeholder}", vf, vt)
             names = [prj.get("canonical_name") or ""] + list(prj.get("aliases") or [])
+            seen_keys = set()
             for name in names:
                 key = _fold(name)
-                if key:
-                    self._enterprise_index.setdefault(
-                        key,
-                        (primary_stakeholder, f"kg_1hop:{prj_id}->PROJECT->{primary_stakeholder}"),
-                    )
+                if key and key not in seen_keys:
+                    seen_keys.add(key)
+                    self._enterprise_index.setdefault(key, []).append(entry)
 
         for edge in self.doc.get("value_chain_edges") or []:
             trig = edge.get("trigger_id")
@@ -158,19 +178,18 @@ class FinancialKG:
 
         Args:
             surface: Chuỗi bề mặt thương hiệu con hoặc tên dự án.
-            as_of: Ngày xuất bản bài viết (dự phòng kiểm tra hiệu lực thời gian).
+            as_of: Ngày xuất bản bài viết phục vụ kiểm tra hiệu lực thời gian.
 
         Returns:
             Cặp (entity_id, chuỗi mô tả đường dẫn KG) hoặc (None, None) nếu không khớp.
         """
-        _ = as_of
         for cand in (surface, strip_legal_affixes(surface)):
             key = _fold(cand)
             if not key:
                 continue
-            hit = self._enterprise_index.get(key)
-            if hit:
-                return hit
+            for parent_eid, via_kg, vf, vt in self._enterprise_index.get(key) or ():
+                if _date_in_range(as_of, vf, vt):
+                    return parent_eid, via_kg
         return None, None
 
     def propagate_value_chain(

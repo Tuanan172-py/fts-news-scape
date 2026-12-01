@@ -129,17 +129,18 @@ def split_long_paragraph(para: str, limit: int = MAX_PARAGRAPH_CHARS) -> list[st
 
 
 def split_paragraphs(text: str) -> list[str]:
-    """Tách văn bản thành các đoạn sạch, giữ nguyên văn từng đoạn.
+    """Tách văn bản thành các đoạn sạch, giữ nguyên văn từng đoạn và khử trùng lặp.
 
     Args:
         text: Nội dung bài viết đã chuẩn hóa.
 
     Returns:
-        Danh sách đoạn văn theo đúng thứ tự gốc, đã loại đoạn rác và đoạn quá ngắn.
+        Danh sách đoạn văn duy nhất theo đúng thứ tự gốc, đã loại đoạn rác và đoạn quá ngắn.
     """
     if not text:
         return []
     out: list[str] = []
+    seen: set[str] = set()
     for raw in text.splitlines():
         para = raw.strip()
         if not para or is_boilerplate_paragraph(para):
@@ -147,9 +148,14 @@ def split_paragraphs(text: str) -> list[str]:
         if len(para) < MIN_PARAGRAPH_CHARS and not _QUANT_RE.search(para):
             continue
         if len(para) > MAX_PARAGRAPH_CHARS:
-            out.extend(split_long_paragraph(para))
+            for piece in split_long_paragraph(para):
+                if piece not in seen:
+                    seen.add(piece)
+                    out.append(piece)
             continue
-        out.append(para)
+        if para not in seen:
+            seen.add(para)
+            out.append(para)
     return out
 
 

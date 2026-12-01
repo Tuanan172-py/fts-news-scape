@@ -13,6 +13,7 @@ token. Đây là nguyên nhân trực tiếp của vệt Gold 154 đến 300 ngh
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -20,35 +21,80 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.agent.distill import (                      # noqa: E402
-    DEFAULT_MAX_TOKENS_PER_ARTICLE,
-    _QUANT_RE,
-    distill_stats,
-    estimate_tokens,
+from src.agent import silver_source                    # noqa: E402
+from src.agent.pruner import is_boilerplate_paragraph  # noqa: E402
+from src.agent.article_contract import (  # noqa: E402
+    MIN_CITATION_CHARS,
+    eligible_citation_paragraphs,
 )
-from src.agent.article_contract import MIN_CITATION_CHARS  # noqa: E402
 from src.agent.silver_source import read_silver_text  # noqa: E402
-from src.agent.entities import load_registry          # noqa: E402
 from src.agent.prefix import (                        # noqa: E402
     SYSTEM_OVERHEAD_TOKENS,
     cached_prefix_tokens,
     persona_tokens,
 )
+from src.core.config import get_data_paths, resolve_data_path  # noqa: E402
 from src.core.stdio import force_utf8_stdio           # noqa: E402
 from src.db.preflight import resolve_db_path          # noqa: E402
-from src.pipeline.cluster_job import refresh as refresh_clusters  # noqa: E402
 from src.pipeline.inherit import hold_cutoff          # noqa: E402
 
 force_utf8_stdio()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_ROOT = PROJECT_ROOT / "data"
-TASK_DIR = DATA_ROOT / "agent_tasks" / "article"
+DEFAULT_MAX_TOKENS_PER_ARTICLE = 0
+_MIN_PARAGRAPH_CHARS = 40
+_MAX_PARAGRAPH_CHARS = 1600
+_QUANT_RE = re.compile(
+    r"(?:\d+(?:[.,]\d+)?\s*%"
+    r"|\d+(?:[.,]\d+)?\s*(?:tỷ|triệu|nghìn|ngàn)\s*(?:đồng|usd|vnd)?"
+    r"|\d+(?:[.,]\d+)?\s*(?:usd|vnd|đồng)"
+    r"|lợi\s*nhuận|doanh\s*thu|biên\s*lợi\s*nhuận|kqkd|nợ\s*xấu|cổ\s*tức"
+    r"|tăng\s*trưởng|thị\s*giá|vốn\s*hóa|eps|roe"
+    r"|\[BẢNG(?:\s+PDF|\s+XLSX)?\s*:|\[TRÍCH\s+ĐÍNH\s+KÈM\s+PDF|\[BIỂU\s+)",
+    re.IGNORECASE,
+)
+
+
+def _split_long_paragraph(para: str, limit: int = _MAX_PARAGRAPH_CHARS) -> list[str]:
+    """Tách đoạn dài vượt ngưỡng dòng tại ranh giới câu mà giữ nguyên văn."""
+    out: list[str] = []
+    start = 0
+    while len(para) - start > limit:
+        window = para[start:start + limit]
+        cut = max(
+            window.rfind(". "),
+            window.rfind("! "),
+            window.rfind("? "),
+            window.rfind("; "),
+        )
+        cut = cut + 1 if cut > limit // 3 else limit
+        piece = para[start:start + cut].strip()
+        if piece:
+            out.append(piece)
+        start += cut
+    tail = para[start:].strip()
+    if tail:
+        out.append(tail)
+    return out
+
+_INIT_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_INIT_DATA_ROOT = _INIT_PROJECT_ROOT / "data"
+_INIT_TASK_DIR = _INIT_DATA_ROOT / "agent_tasks" / "article"
+PROJECT_ROOT = _INIT_PROJECT_ROOT
+DATA_ROOT = _INIT_DATA_ROOT
+TASK_DIR = _INIT_TASK_DIR
+
+
+def _task_dir() -> Path:
+    if Path(TASK_DIR) != _INIT_TASK_DIR:
+        return Path(TASK_DIR)
+    if Path(DATA_ROOT) != _INIT_DATA_ROOT:
+        return Path(DATA_ROOT) / "agent_tasks" / "article"
+    return get_data_paths().article_tasks
 
 # Ba trần dưới đây là số thật của công cụ đọc trong DSH, đọc từ README của
 # `dsh-tool-fs`: `readMaxLineLength` 2000 ký tự mỗi dòng, `readMaxBytes` 51.200 byte
@@ -180,6 +226,19 @@ def tier_of(title: str, reg, watched: set[str], industries: set[str]) -> tuple[i
 ANALYZED_L1 = "o.dod_pass = 1 AND COALESCE(o.l1_source, 'agent') <> 'code_first'"
 
 
+def date_bounds(date: str) -> tuple[str, str]:
+    """Tính cặp mốc `[lo, hi)` dạng `YYYY-MM-DD` cho truy vấn khoảng chỉ mục.
+
+    Args:
+        date: Ngày dạng `YYYY-MM-DD` hoặc chuỗi ISO có tiền tố ngày.
+
+    Returns:
+        Cặp `(ngày_bắt_đầu, ngày_kế_tiếp)` ở định dạng `YYYY-MM-DD`.
+    """
+    d = datetime.strptime(str(date)[:10], "%Y-%m-%d").date()
+    return d.isoformat(), (d + timedelta(days=1)).isoformat()
+
+
 def load_candidates(conn: sqlite3.Connection, *, date: str | None, limit: int,
                     only_pending: bool, exclude: set[str] | None = None,
                     with_content: bool = True,
@@ -205,22 +264,28 @@ def load_candidates(conn: sqlite3.Connection, *, date: str | None, limit: int,
     cols = {row[1] for row in conn.execute("PRAGMA table_info(articles)").fetchall()}
     has_content = "content_text" in cols
 
+    pkg_subquery = (
+        "(SELECT w.package_path FROM work_items w "
+        "WHERE w.article_id = a.url_title_hash AND w.package_path IS NOT NULL "
+        "ORDER BY w.rowid DESC LIMIT 1) AS package_path"
+    )
     if has_content:
         sql = [
             "SELECT a.url_title_hash AS article_id, a.title, a.published_at,",
-            "       a.source_domain, w.package_path"
+            f"       a.source_domain, {pkg_subquery}"
             + (", a.content_text" if with_content else ""),
             "FROM articles a",
-            "LEFT JOIN work_items w ON w.article_id = a.url_title_hash",
-            "WHERE (w.package_path IS NOT NULL OR (a.content_text IS NOT NULL AND length(a.content_text) > 100))",
+            "WHERE (EXISTS (SELECT 1 FROM work_items w",
+            "               WHERE w.article_id = a.url_title_hash AND w.package_path IS NOT NULL)",
+            "       OR (a.content_text IS NOT NULL AND length(a.content_text) > 100))",
         ]
     else:
         sql = [
             "SELECT a.url_title_hash AS article_id, a.title, a.published_at,",
-            "       a.source_domain, w.package_path",
+            f"       a.source_domain, {pkg_subquery}",
             "FROM articles a",
-            "JOIN work_items w ON w.article_id = a.url_title_hash",
-            "WHERE w.package_path IS NOT NULL",
+            "WHERE EXISTS (SELECT 1 FROM work_items w",
+            "              WHERE w.article_id = a.url_title_hash AND w.package_path IS NOT NULL)",
         ]
     params: list = []
     if only_pending:
@@ -236,15 +301,15 @@ def load_candidates(conn: sqlite3.Connection, *, date: str | None, limit: int,
                        "AND cm.decided_at >= ?)")
             params.append(hold_cutoff())
     if date:
-        sql.append("  AND substr(a.published_at,1,10) = ?")
-        params.append(date)
+        lo, hi = date_bounds(date)
+        sql.append("  AND a.published_at >= ? AND a.published_at < ?")
+        params.extend((lo, hi))
     if exclude:
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _pack_exclude (id TEXT PRIMARY KEY)")
         conn.execute("DELETE FROM _pack_exclude")
         conn.executemany("INSERT OR IGNORE INTO _pack_exclude(id) VALUES (?)",
                          [(x,) for x in exclude])
         sql.append("  AND a.url_title_hash NOT IN (SELECT id FROM temp._pack_exclude)")
-    sql.append("GROUP BY a.url_title_hash")
     # Khoá phụ `url_title_hash` không để cho đẹp: nó làm thứ tự bài trở nên tất định.
     # Bộ nhớ đệm của nhà cung cấp khớp theo tiền tố tính từ token 0, nên hai lần đóng
     # gói cùng một tập bài phải cho ra packet giống nhau từng byte thì lần chạy lại
@@ -259,7 +324,10 @@ def load_candidates(conn: sqlite3.Connection, *, date: str | None, limit: int,
     # Chỉ loại khi đọc được nội dung và xác định mỏng. Không đọc được gì thì giữ
     # lại để vòng đóng gói loại sau như cũ (fail-open: thiếu dữ kiện thì không giấu
     # tồn đọng khỏi radar và sensor).
-    return [r for r in rows if not is_thin_row(r)]
+    thin_ids = thin_ids_for_rows(conn, rows, fetch_db_content=with_content)
+    if not thin_ids:
+        return rows
+    return [r for r in rows if r[0] not in thin_ids]
 
 
 def read_cleaned_text(package_path: str) -> str:
@@ -273,7 +341,11 @@ def read_cleaned_text(package_path: str) -> str:
     """
     p = Path(package_path)
     if not p.is_absolute():
-        p = PROJECT_ROOT / package_path
+        if Path(PROJECT_ROOT) != _INIT_PROJECT_ROOT:
+            p = Path(PROJECT_ROOT) / package_path
+        else:
+            dp = resolve_data_path(package_path)
+            p = dp if dp.exists() else (Path(PROJECT_ROOT) / package_path)
     try:
         with open(p, encoding="utf-8") as f:
             return (json.load(f) or {}).get("cleaned_text") or ""
@@ -339,6 +411,8 @@ def row_paragraphs(row: sqlite3.Row,
         content_text=_col("content_text"))
     if not text:
         return []
+    from src.agent.distill import distill_stats
+
     return distill_stats(text, max_tokens=max_tokens)["paragraphs"] or []
 
 
@@ -363,7 +437,7 @@ def is_thin(paragraphs: list[str]) -> bool:
     Returns:
         True khi bài không đủ điều kiện dựng phần nội dung.
     """
-    eligible = [p for p in (paragraphs or []) if len(p or "") >= MIN_CITATION_CHARS]
+    eligible = eligible_citation_paragraphs(paragraphs)
     if len(eligible) >= 2:
         return False
     if len(eligible) == 1:
@@ -392,6 +466,144 @@ def is_thin_row(row) -> bool:
     except (TypeError, IndexError, KeyError):
         return False
     return bool(paras) and is_thin(paras)
+
+
+def is_thin_text(text: str) -> bool:
+    """Kiểm tra nhanh văn bản bài viết có quá mỏng hay không, thoát sớm khi đủ 2 đoạn hợp lệ.
+
+    Args:
+        text: Toàn văn bài viết đã làm sạch.
+
+    Returns:
+        True khi bài chắc chắn mỏng, False khi đạt điều kiện hoặc thiếu dữ kiện.
+    """
+    if not text:
+        return False
+    paras: list[str] = []
+    seen_paras: set[str] = set()
+    eligible_seen: set[str] = set()
+    for raw in text.splitlines():
+        para = raw.strip()
+        if not para or is_boilerplate_paragraph(para):
+            continue
+        if len(para) < _MIN_PARAGRAPH_CHARS and not _QUANT_RE.search(para):
+            continue
+        pieces = _split_long_paragraph(para) if len(para) > _MAX_PARAGRAPH_CHARS else (para,)
+        for piece in pieces:
+            if piece in seen_paras:
+                continue
+            seen_paras.add(piece)
+            paras.append(piece)
+            if len(piece) >= MIN_CITATION_CHARS and piece not in eligible_seen:
+                eligible_seen.add(piece)
+                if len(eligible_seen) >= 2:
+                    return False
+    return bool(paras) and is_thin(paras)
+
+
+def _fast_silver_text(source_domain: str | None, published_at: str | None,
+                      article_id: str | None, silver_root: Path) -> str:
+    """Đọc nhanh tệp Silver theo ngày đăng và ngày kế tiếp mà không quét glob thư mục."""
+    if not source_domain or not article_id:
+        return ""
+    day = (published_at or "")[:10].replace("-", "")
+    if len(day) == 8 and day.isdigit():
+        try:
+            next_day = (datetime.strptime(day, "%Y%m%d").date() + timedelta(days=1)).strftime("%Y%m%d")
+            day_cands = (day, next_day)
+        except ValueError:
+            day_cands = (day,)
+        for cand_day in day_cands:
+            cand = silver_root / source_domain / cand_day / f"{article_id}.json"
+            try:
+                with open(cand, encoding="utf-8") as f:
+                    return (json.load(f) or {}).get("cleaned_text") or ""
+            except (OSError, ValueError):
+                continue
+    return ""
+
+
+def thin_ids_for_rows(
+    conn: sqlite3.Connection,
+    rows: list,
+    *,
+    fetch_db_content: bool = True,
+) -> set[str]:
+    """Xác định tập `article_id` của các bài mỏng từ danh sách dòng ứng viên.
+
+    Đọc song song gói Silver trực tiếp theo ngày đăng/ngày kế tiếp và `package_path`
+    trên đĩa, tránh quét glob toàn thư mục khi thiếu tệp, rồi nạp bổ sung `content_text`
+    theo lô cho các bài chưa có tệp Silver khi `fetch_db_content=True`.
+
+    Args:
+        conn: Kết nối cơ sở dữ liệu SQLite.
+        rows: Danh sách bản ghi trả về từ :func:`load_candidates`.
+        fetch_db_content: True thì truy vấn bù `content_text` từ DB cho các dòng chưa có sẵn nội dung.
+
+    Returns:
+        Tập `article_id` được xác định chắc chắn là bài mỏng.
+    """
+    if not rows:
+        return set()
+
+    def _col(row, name: str, idx: int | None = None):
+        if isinstance(row, (sqlite3.Row, dict)):
+            try:
+                return row[name]
+            except (IndexError, KeyError, TypeError):
+                return None
+        if isinstance(row, (tuple, list)) and idx is not None and len(row) > idx:
+            return row[idx]
+        return None
+
+    silver_root = silver_source._silver_root()
+
+    def _read_disk(row) -> tuple[str | None, str, str | None]:
+        aid = _col(row, "article_id", 0)
+        if not aid:
+            return None, "", None
+        text = _fast_silver_text(
+            _col(row, "source_domain", 3),
+            _col(row, "published_at", 2),
+            aid,
+            silver_root,
+        )
+        if not text:
+            pkg = _col(row, "package_path", 4)
+            if pkg:
+                text = read_cleaned_text(pkg)
+        return aid, text, _col(row, "content_text", 5)
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        disk_results = list(pool.map(_read_disk, rows))
+
+    texts: dict[str, str] = {}
+    need_db: list[str] = []
+    for aid, text, inline_ct in disk_results:
+        if not aid:
+            continue
+        if text:
+            texts[aid] = text
+        elif inline_ct:
+            texts[aid] = inline_ct
+        else:
+            need_db.append(aid)
+
+    if need_db and fetch_db_content:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)").fetchall()}
+        if "content_text" in cols:
+            for i in range(0, len(need_db), 500):
+                chunk = need_db[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                for aid_db, ct in conn.execute(
+                    f"SELECT url_title_hash, content_text FROM articles "
+                    f"WHERE url_title_hash IN ({marks})",
+                    chunk,
+                ):
+                    if ct:
+                        texts[aid_db] = ct
+
+    return {aid for aid, text in texts.items() if text and is_thin_text(text)}
 
 
 def fresh_wave_paragraphs(article_ids: set[str]) -> dict[str, list[str]]:
@@ -623,7 +835,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out-tokens-per-article", type=int,
                     default=DEFAULT_OUT_TOKENS_PER_ARTICLE,
                     help="Cỡ bản ghi đầu ra mỗi bài, chỉ dùng để ước lượng token")
-    ap.add_argument("--out-dir", default=str(TASK_DIR), help="Thư mục ghi packet")
+    ap.add_argument("--out-dir", default=None, help="Thư mục ghi packet")
     ap.add_argument("--json", action="store_true", help="Xuất mô tả đợt dạng JSON")
     ap.add_argument("--no-cluster", action="store_true",
                     help="Không làm mới cụm trùng lặp trước khi chọn bài")
@@ -636,6 +848,10 @@ def main(argv=None) -> int:
     if args.exclude_file:
         exclude = {ln.strip() for ln in Path(args.exclude_file).read_text(
             encoding="utf-8").splitlines() if ln.strip()}
+
+    from src.agent.distill import distill_stats, estimate_tokens
+    from src.agent.entities import load_registry
+    from src.pipeline.cluster_job import refresh as refresh_clusters
 
     conn = get_db_connection()
     if not args.no_cluster:
@@ -672,6 +888,7 @@ def main(argv=None) -> int:
         packed.append({
             "article_id": r["article_id"],
             "title": r["title"] or "",
+            "published_at": r["published_at"] or "",
             "paragraphs": stats["paragraphs"],
             "tokens": stats["tokens_after"] + estimate_tokens(r["title"] or ""),
             "tier": tier,
@@ -712,7 +929,7 @@ def main(argv=None) -> int:
     warmed = len(sizes) >= 2
 
     batches: list[dict] = []
-    out_dir = Path(args.out_dir)
+    out_dir = Path(args.out_dir) if args.out_dir is not None else _task_dir()
     cursor = 0
     seq = 1
     for size in sizes:
@@ -728,6 +945,7 @@ def main(argv=None) -> int:
             "index": {str(i): a["article_id"] for i, a in enumerate(chunk)},
             "tier": {str(i): a["tier"] for i, a in enumerate(chunk)},
             "reason": {str(i): a["reason"] for i, a in enumerate(chunk)},
+            "published_at": {str(i): (a.get("published_at") or "") for i, a in enumerate(chunk)},
         }
         packet_path, map_path, budget = write_packet(batch_id, items, mapping, out_dir)
 
@@ -781,7 +999,7 @@ def main(argv=None) -> int:
     summary["est_quota_total"] = (summary["est_miss_total"] + summary["est_hit_total"]
                                   + summary["est_out_total"])
 
-    manifest = Path(args.out_dir) / f"wave_{args.wave}.json"
+    manifest = out_dir / f"wave_{args.wave}.json"
     manifest.write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     summary["manifest"] = str(manifest)
 

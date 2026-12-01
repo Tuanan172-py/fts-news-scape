@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -41,19 +42,236 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 DOMAINS_DIR = CONFIG_DIR / "domains"
 
 
-def resolve_data_dir() -> Path:
-    """Phân giải thư mục dữ liệu gốc từ biến môi trường hoặc thư mục dự án.
+def resolve_data_dir(data_dir: Path | str | None = None) -> Path:
+    """Phân giải thư mục dữ liệu gốc từ tham số, biến môi trường hoặc thư mục dự án.
+
+    Args:
+        data_dir: Đường dẫn thư mục dữ liệu chỉ định tường minh (tùy chọn).
 
     Returns:
         Đường dẫn tuyệt đối tới thư mục dữ liệu.
     """
-    env_dir = os.getenv("MONOCLE_DATA_DIR")
+    if data_dir is not None and str(data_dir).strip() != "":
+        return Path(str(data_dir).strip()).resolve()
+    env_dir = (os.getenv("MONOCLE_DATA_DIR") or "").strip()
     return Path(env_dir).resolve() if env_dir else (PROJECT_ROOT / "data")
+
+
+def _strip_data_prefix(rel_path: Path | str) -> Path:
+    """Loại bỏ tiền tố `data/` ở đầu đường dẫn tương đối nếu có."""
+    p = Path(rel_path)
+    if p.parts and p.parts[0].lower() == "data":
+        return Path(*p.parts[1:]) if len(p.parts) > 1 else Path(".")
+    return p
+
+
+def resolve_data_path(rel_path: Path | str, data_dir: Path | str | None = None) -> Path:
+    """Phân giải đường dẫn tệp/thư mục vận hành tương đối so với thư mục dữ liệu gốc.
+
+    Args:
+        rel_path: Đường dẫn tương đối (có thể mang tiền tố `data/`) hoặc tuyệt đối.
+        data_dir: Thư mục dữ liệu gốc ghi đè (tùy chọn).
+
+    Returns:
+        Đường dẫn tuyệt đối trong vùng dữ liệu vận hành.
+    """
+    p = Path(rel_path)
+    if p.is_absolute():
+        return p
+    stripped = _strip_data_prefix(p)
+    base = resolve_data_dir(data_dir)
+    return base if stripped == Path(".") else (base / stripped)
+
+
+def resolve_asset(rel_path: Path | str, data_dir: Path | str | None = None) -> Path:
+    """Phân giải tài nguyên tĩnh hai tầng: thư mục dữ liệu vận hành trước, kho mã sau.
+
+    Args:
+        rel_path: Đường dẫn tương đối tới tài nguyên (có thể mang tiền tố `data/`) hoặc tuyệt đối.
+        data_dir: Thư mục dữ liệu gốc ghi đè (tùy chọn).
+
+    Returns:
+        Đường dẫn tồn tại ở tầng ưu tiên, hoặc đường dẫn chuẩn trong thư mục dữ liệu gốc.
+    """
+    p = Path(rel_path)
+    if p.is_absolute():
+        return p
+    stripped = _strip_data_prefix(p)
+    base = resolve_data_dir(data_dir)
+    primary = base if stripped == Path(".") else (base / stripped)
+    if primary.exists():
+        return primary
+    repo_base = PROJECT_ROOT / "data"
+    repo_asset = repo_base if stripped == Path(".") else (repo_base / stripped)
+    if repo_asset.exists():
+        return repo_asset
+    return primary
 
 
 DATA_DIR = resolve_data_dir()
 LOGS_DIR = PROJECT_ROOT / "logs"
 REPO_ROOT = PROJECT_ROOT.parent
+
+
+def resolve_harness_db(
+    explicit: Path | str | None = None,
+    *,
+    data_dir: Path | str | None = None,
+) -> Path:
+    """Phân giải đường dẫn tới `harness.db` theo thứ tự ưu tiên chuẩn.
+
+    Thứ tự ưu tiên: `explicit` -> `data_dir/harness.db` -> `MONOCLE_HARNESS_DB` ->
+    `HARNESS_DB_PATH` -> `MONOCLE_DATA_DIR/harness.db` -> `REPO_ROOT/harness.db`.
+
+    Args:
+        explicit: Đường dẫn hoặc `:memory:` chỉ định trực tiếp từ CLI/caller.
+        data_dir: Thư mục dữ liệu gốc chỉ định tường minh (tùy chọn).
+
+    Returns:
+        Đường dẫn tuyệt đối tới `harness.db` hoặc `Path(":memory:")`.
+    """
+    if explicit is not None:
+        raw_explicit = str(explicit).strip()
+        if raw_explicit == ":memory:":
+            return Path(":memory:")
+        if raw_explicit:
+            return Path(raw_explicit).resolve()
+
+    if data_dir is not None and str(data_dir).strip() != "":
+        return Path(str(data_dir).strip()).resolve() / "harness.db"
+
+    env_hdb = (
+        (os.getenv("MONOCLE_HARNESS_DB") or "").strip()
+        or (os.getenv("HARNESS_DB_PATH") or "").strip()
+    )
+    if env_hdb:
+        if env_hdb == ":memory:":
+            return Path(":memory:")
+        return Path(env_hdb).resolve()
+
+    env_data = (os.getenv("MONOCLE_DATA_DIR") or "").strip()
+    if env_data:
+        return Path(env_data).resolve() / "harness.db"
+
+    return REPO_ROOT / "harness.db"
+
+
+@dataclass(frozen=True)
+class DataPaths:
+    """Tập đường dẫn dữ liệu và tài nguyên phân giải động cho một gốc dữ liệu.
+
+    Attributes:
+        root: Thư mục dữ liệu gốc hiện hành.
+        db: Đường dẫn tới cơ sở dữ liệu `monocle.db`.
+        entities_json: Đường dẫn tới danh mục thực thể `entities.json`.
+        taxonomy_json: Đường dẫn tới phân loại thực thể `taxonomy.json`.
+        prefix_dir: Thư mục chứa system prompt prefix của Article Lane.
+        raw_html: Thư mục lưu HTML thô (Bronze).
+        silver: Thư mục lưu dữ liệu văn bản đã làm sạch (Silver).
+        work_packages: Thư mục gói công việc trung gian.
+        article_tasks: Thư mục gói tác vụ đầu vào cho Article Lane.
+        article_outputs: Thư mục đầu ra JSON của Article Lane.
+        l1_outputs: Thư mục đầu ra L1.
+        gold_outputs: Thư mục đầu ra Gold.
+        mentions: Thư mục ghi nhận thực thể ngoài danh mục (`article_mentions`).
+        proposals: Thư mục chứa đề xuất mở rộng danh mục thực thể.
+        state: Thư mục trạng thái bàn giao (`HANDOFF-latest.md`).
+        harness_db: Đường dẫn tới `harness.db`.
+        users_output: Thư mục xuất báo cáo Excel cho người dùng.
+    """
+
+    root: Path
+    db: Path
+    entities_json: Path
+    taxonomy_json: Path
+    prefix_dir: Path
+    raw_html: Path
+    silver: Path
+    work_packages: Path
+    article_tasks: Path
+    article_outputs: Path
+    l1_outputs: Path
+    gold_outputs: Path
+    mentions: Path
+    proposals: Path
+    state: Path
+    harness_db: Path
+    users_output: Path
+    ops_db: Path
+    ops_dbos_db: Path
+    lexicon_dir: Path
+    agent_tasks: Path
+    l1_tasks: Path
+    agent_outputs: Path
+    agent_bench: Path
+    exports: Path
+    conformance: Path
+    staging: Path
+    reports: Path
+    logs: Path
+
+
+def get_data_paths(data_dir: Path | str | None = None) -> DataPaths:
+    """Dựng `DataPaths` động tại thời điểm gọi theo biến môi trường hiện hành.
+
+    Args:
+        data_dir: Thư mục dữ liệu gốc ghi đè (tùy chọn).
+
+    Returns:
+        Đối tượng `DataPaths` chứa toàn bộ đường dẫn chuẩn hóa.
+    """
+    has_explicit_dir = data_dir is not None and str(data_dir).strip() != ""
+    root = resolve_data_dir(data_dir)
+    env_data = (os.getenv("MONOCLE_DATA_DIR") or "").strip()
+    env_db = (os.getenv("MONOCLE_DB_PATH") or "").strip()
+
+    if has_explicit_dir:
+        db = root / "monocle.db"
+    elif env_db:
+        db = Path(env_db).resolve()
+    elif env_data:
+        db = root / "monocle.db"
+    else:
+        db = resolve_db_path()
+
+    if has_explicit_dir or env_data:
+        uo = root / "users" / "output"
+        legacy_uo = root / "users_output"
+        users_output = uo if (uo.exists() or not legacy_uo.exists()) else legacy_uo
+    else:
+        users_output = REPO_ROOT / "users" / "output"
+
+    return DataPaths(
+        root=root,
+        db=db,
+        entities_json=resolve_asset("entities/entities.json", data_dir=data_dir),
+        taxonomy_json=resolve_asset("entities/taxonomy.json", data_dir=data_dir),
+        prefix_dir=resolve_asset("prefix", data_dir=data_dir),
+        raw_html=root / "raw_html",
+        silver=root / "silver",
+        work_packages=root / "work_packages",
+        article_tasks=root / "agent_tasks" / "article",
+        article_outputs=root / "agent_outputs_article",
+        l1_outputs=root / "agent_outputs_l1",
+        gold_outputs=root / "agent_outputs",
+        mentions=root / "article_mentions",
+        proposals=root / "proposals",
+        state=root / "state",
+        harness_db=resolve_harness_db(data_dir=data_dir),
+        users_output=users_output,
+        ops_db=root / "ops.db",
+        ops_dbos_db=root / "ops_dbos.db",
+        lexicon_dir=resolve_asset("lexicon", data_dir=data_dir),
+        agent_tasks=root / "agent_tasks",
+        l1_tasks=root / "agent_tasks" / "l1",
+        agent_outputs=root / "agent_outputs",
+        agent_bench=root / "agent_bench",
+        exports=root / "exports",
+        conformance=resolve_asset("conformance", data_dir=data_dir),
+        staging=root / "staging",
+        reports=root / "reports",
+        logs=root / "logs",
+    )
 
 OPERATIONAL_DB_PATH = Path("C:/data/news-scape/monocle.db")
 ALLOW_SYNCED_DB_ENV = "MONOCLE_ALLOW_SYNCED_DB"
@@ -98,8 +316,8 @@ def load_settings() -> dict:
     """
     cfg = _deep_merge(_DEFAULT_SETTINGS, _load_yaml(CONFIG_DIR / "settings.yaml"))
 
-    env_data_dir = os.getenv("MONOCLE_DATA_DIR")
-    env_db_path = os.getenv("MONOCLE_DB_PATH")
+    env_data_dir = (os.getenv("MONOCLE_DATA_DIR") or "").strip()
+    env_db_path = (os.getenv("MONOCLE_DB_PATH") or "").strip()
     if env_db_path:
         cfg.setdefault("database", {})["path"] = env_db_path
     elif env_data_dir:

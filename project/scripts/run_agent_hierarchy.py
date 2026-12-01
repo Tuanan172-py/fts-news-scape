@@ -17,8 +17,11 @@ force_utf8_stdio()
 
 def get_task_counts() -> tuple[int, int]:
     """Đếm số lượng task packets đang chờ xử lý."""
-    l1_dir = PROJECT_ROOT / "data" / "agent_tasks" / "l1"
-    gold_dir = PROJECT_ROOT / "data" / "agent_tasks"
+    from src.core.config import get_data_paths
+
+    dp = get_data_paths()
+    l1_dir = dp.l1_tasks
+    gold_dir = dp.agent_tasks
 
     l1_count = len(list(l1_dir.glob("*.task.json"))) if l1_dir.exists() else 0
     gold_count = (
@@ -31,8 +34,11 @@ def get_task_counts() -> tuple[int, int]:
 
 def get_output_counts() -> tuple[int, int]:
     """Đếm số lượng output JSON đã được sinh ra."""
-    l1_out = PROJECT_ROOT / "data" / "agent_outputs_l1"
-    gold_out = PROJECT_ROOT / "data" / "agent_outputs"
+    from src.core.config import get_data_paths
+
+    dp = get_data_paths()
+    l1_out = dp.l1_outputs
+    gold_out = dp.gold_outputs
 
     l1_count = len(list(l1_out.glob("*.json"))) if l1_out.exists() else 0
     gold_count = (
@@ -131,7 +137,8 @@ def run_export(batch_size: int = 50, order: str = "desc", sync_silver: bool = Tr
 
     # 3. Hiển thị bảng tóm tắt lô task vừa xuất
     from src.agent.manifest import load_batch_manifest, print_batch_summary_table
-    gold_manifest = load_batch_manifest(PROJECT_ROOT / "data" / "agent_tasks")
+    from src.core.config import get_data_paths
+    gold_manifest = load_batch_manifest(get_data_paths().agent_tasks)
     if gold_manifest:
         print_batch_summary_table(gold_manifest)
 
@@ -151,8 +158,11 @@ def run_ingest() -> bool:
     )
     print(f"  - L1 code-first: {res_cf.stdout.strip()}")
 
+    from src.core.config import get_data_paths
+
+    dp = get_data_paths()
     # Ingest L1
-    l1_out_dir = "data/agent_outputs_l1"
+    l1_out_dir = str(dp.l1_outputs)
     res_l1 = subprocess.run(
         [sys.executable, "scripts/l1_ingest.py", l1_out_dir],
         capture_output=True,
@@ -163,7 +173,7 @@ def run_ingest() -> bool:
     print(f"  • L1 Ingest:\n    {res_l1.stdout.strip()}")
 
     # Ingest Gold
-    gold_out_dir = "data/agent_outputs"
+    gold_out_dir = str(dp.gold_outputs)
     res_gold = subprocess.run(
         [sys.executable, "scripts/agent_ingest.py", gold_out_dir],
         capture_output=True,
@@ -270,8 +280,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.batch_info:
         from src.agent.manifest import load_batch_manifest, print_batch_summary_table
-        gold_manifest = load_batch_manifest("data/agent_tasks")
-        l1_manifest = load_batch_manifest("data/agent_tasks/l1")
+        from src.core.config import get_data_paths
+
+        dp = get_data_paths()
+        gold_manifest = load_batch_manifest(dp.agent_tasks)
+        l1_manifest = load_batch_manifest(dp.l1_tasks)
         if not gold_manifest and not l1_manifest:
             print("⚠️ Chưa có batch_manifest.json nào trong data/agent_tasks/. Vui lòng chạy --export trước.")
             return 0

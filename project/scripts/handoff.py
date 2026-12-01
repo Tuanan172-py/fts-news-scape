@@ -21,17 +21,38 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.article_pack import ANALYZED_L1, load_candidates  # noqa: E402
+from scripts.article_pack import ANALYZED_L1, date_bounds, load_candidates, thin_ids_for_rows  # noqa: E402
+from src.core.config import get_data_paths             # noqa: E402
 from src.core.stdio import force_utf8_stdio          # noqa: E402
 from src.db.preflight import resolve_db_path         # noqa: E402
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_ROOT = PROJECT_ROOT / "data"
-STATE_DIR = DATA_ROOT / "state"
-ARTICLE_TASK_DIR = DATA_ROOT / "agent_tasks" / "article"
-ARTICLE_OUT_DIR = DATA_ROOT / "agent_outputs_article"
+_INIT_DATA_ROOT = PROJECT_ROOT / "data"
+_INIT_STATE_DIR = _INIT_DATA_ROOT / "state"
+_INIT_ARTICLE_TASK_DIR = _INIT_DATA_ROOT / "agent_tasks" / "article"
+_INIT_ARTICLE_OUT_DIR = _INIT_DATA_ROOT / "agent_outputs_article"
+DATA_ROOT = _INIT_DATA_ROOT
+STATE_DIR = _INIT_STATE_DIR
+ARTICLE_TASK_DIR = _INIT_ARTICLE_TASK_DIR
+ARTICLE_OUT_DIR = _INIT_ARTICLE_OUT_DIR
+
+
+def _state_dir() -> Path:
+    return Path(STATE_DIR) if Path(STATE_DIR) != _INIT_STATE_DIR else get_data_paths().state
+
+
+def _article_task_dir() -> Path:
+    if Path(ARTICLE_TASK_DIR) != _INIT_ARTICLE_TASK_DIR:
+        return Path(ARTICLE_TASK_DIR)
+    return get_data_paths().article_tasks
+
+
+def _article_out_dir() -> Path:
+    if Path(ARTICLE_OUT_DIR) != _INIT_ARTICLE_OUT_DIR:
+        return Path(ARTICLE_OUT_DIR)
+    return get_data_paths().article_outputs
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -78,8 +99,9 @@ def wave_date(wave: str | None) -> str | None:
     """
     if not wave:
         return None
+    task_dir = _article_task_dir()
     for name in (f"{wave}.json", f"wave_{wave}.json"):
-        path = ARTICLE_TASK_DIR / name
+        path = task_dir / name
         if not path.exists():
             continue
         try:
@@ -105,33 +127,46 @@ def collect_state(today: str, wave: str | None = None) -> dict:
     """
     conn = get_db_connection()
     cur = conn.cursor()
+    lo, hi = date_bounds(today)
 
     state = {
         "today": today,
         "articles_today": _scalar(
-            cur, "SELECT count(*) FROM articles WHERE substr(published_at,1,10)=?", (today,)),
+            cur,
+            "SELECT count(*) FROM articles WHERE published_at >= ? AND published_at < ?",
+            (lo, hi),
+        ),
         "l1_done_today": _scalar(
-            cur, "SELECT count(*) FROM l1_outputs o JOIN articles a "
-                 "ON a.url_title_hash=o.article_id "
-                 f"WHERE substr(a.published_at,1,10)=? AND {ANALYZED_L1}", (today,)),
+            cur,
+            "SELECT count(*) FROM articles a "
+            "WHERE a.published_at >= ? AND a.published_at < ? "
+            f"AND EXISTS (SELECT 1 FROM l1_outputs o WHERE o.article_id = a.url_title_hash AND {ANALYZED_L1})",
+            (lo, hi),
+        ),
         "gold_done_today": _scalar(
-            cur, "SELECT count(*) FROM agent_outputs o JOIN articles a "
-                 "ON a.url_title_hash=o.article_id "
-                 "WHERE substr(a.published_at,1,10)=? AND o.dod_pass=1", (today,)),
+            cur,
+            "SELECT count(*) FROM articles a "
+            "WHERE a.published_at >= ? AND a.published_at < ? "
+            "AND EXISTS (SELECT 1 FROM agent_outputs o WHERE o.article_id = a.url_title_hash AND o.dod_pass=1)",
+            (lo, hi),
+        ),
     }
     # Cùng câu truy vấn với bước đóng gói, nên con số này đúng bằng số bài mà đợt kế
     # tiếp sẽ lấy.
-    state["pending_today"] = len(load_candidates(conn, date=today, limit=1_000_000,
-                                                 only_pending=True))
+    _cands = load_candidates(
+        conn, date=today, limit=1_000_000,
+        only_pending=True, exclude_thin=False, with_content=False,
+    )
+    state["pending_today"] = len(_cands) - len(thin_ids_for_rows(conn, _cands))
     conn.close()
 
     # Giới hạn theo đợt khi biết mã đợt. Packet lẻ của đợt khác nằm lại trên đĩa là
     # chuyện thường; tính nó vào đây thì bàn giao báo "còn lô chưa chạy" cho một đợt
     # đã xong, và chỉ sai lệnh kế tiếp cho phiên sau.
     pattern = f"article_{wave}_*.task.json" if wave else "*.task.json"
-    packets = sorted(glob.glob(str(ARTICLE_TASK_DIR / pattern)))
+    packets = sorted(glob.glob(str(_article_task_dir() / pattern)))
     outputs = {Path(p).name.replace(".output.json", "")
-               for p in glob.glob(str(ARTICLE_OUT_DIR / pattern.replace(".task.json",
+               for p in glob.glob(str(_article_out_dir() / pattern.replace(".task.json",
                                                                    ".output.json")))}
     pending_packets = [p for p in packets
                        if Path(p).name.replace(".task.json", "") not in outputs]
@@ -245,10 +280,11 @@ def main(argv=None) -> int:
         print(content)
         return 0
 
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    out = STATE_DIR / f"HANDOFF-{datetime.now():%Y%m%dT%H%M%S}.md"
+    state_dir = _state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    out = state_dir / f"HANDOFF-{datetime.now():%Y%m%dT%H%M%S}.md"
     out.write_text(content, encoding="utf-8")
-    latest = STATE_DIR / "HANDOFF-latest.md"
+    latest = state_dir / "HANDOFF-latest.md"
     latest.write_text(content, encoding="utf-8")
     print(f"✅ Đã ghi bàn giao: {out}")
     print(f"   Bản mới nhất  : {latest}")

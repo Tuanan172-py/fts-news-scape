@@ -7,12 +7,13 @@ import sqlite3
 from pathlib import Path
 from loguru import logger
 
+from src.core.config import get_data_paths, resolve_db_path
 from src.core.staging import safe_atomic_write
 
 
 def create_db_snapshot(
-    src_db_path: str | Path = "data/monocle.db",
-    dst_db_path: str | Path = "data/monocle_review.db",
+    src_db_path: str | Path | None = None,
+    dst_db_path: str | Path | None = None,
     *,
     overwrite: bool = True,
 ) -> Path:
@@ -29,8 +30,8 @@ def create_db_snapshot(
     Raises:
         FileNotFoundError: Khi tệp cơ sở dữ liệu nguồn không tồn tại.
     """
-    src = Path(src_db_path).resolve()
-    dst = Path(dst_db_path).resolve()
+    src = Path(src_db_path).resolve() if src_db_path is not None else resolve_db_path()
+    dst = Path(dst_db_path).resolve() if dst_db_path is not None else (get_data_paths().root / "monocle_review.db").resolve()
 
     if not src.exists():
         raise FileNotFoundError(f"Database nguồn không tồn tại: {src}")

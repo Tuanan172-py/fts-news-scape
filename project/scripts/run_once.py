@@ -19,7 +19,9 @@ force_utf8_stdio()
 if __name__ == "__main__":
     code = main(["--once"] + [a for a in sys.argv[1:] if a != "all"])
     if code == 0:
-        db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+        from src.core.config import resolve_db_path
+
+        db_path = str(resolve_db_path())
         store = ArticleStore(db_path=db_path)
         rederive_incremental(store)
     sys.exit(code)

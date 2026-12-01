@@ -6,14 +6,17 @@ from contextlib import contextmanager
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from src.agent.article_contract import (  # noqa: F401
     build_user_message,
@@ -22,15 +25,26 @@ from src.agent.article_contract import (  # noqa: F401
     validate_response,
 )
 from src.agent.prefix import prefix_hash
+from src.core.config import get_data_paths, resolve_asset
 from src.core.staging import safe_atomic_write, safe_json_dump
 from src.core.stdio import force_utf8_stdio
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PATH = PROJECT_ROOT / "data" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
-DEFAULT_MODEL = "gemini-3.8-flash-low"
+_INIT_CORE_PATH = PROJECT_ROOT / "data" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
+CORE_PATH = _INIT_CORE_PATH
+
+
+def _core_path() -> Path:
+    if Path(CORE_PATH) != _INIT_CORE_PATH:
+        return Path(CORE_PATH)
+    return resolve_asset("prefix/ARTICLE_SYSTEM_CORE.md")
+DEFAULT_MODEL = "gemini-4-hydrogen-low"
+AGY_FALLBACK_MODELS: tuple[str, ...] = ("gemini-4-hydrogen-low", "gemini-4-neon-low")
+VALID_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_TIMEOUT_SECONDS = 600
+
 
 @dataclass
 class AgyExecutionResult:
@@ -46,6 +60,7 @@ class AgyExecutionResult:
         latency_seconds: Thời gian thực thi tính bằng giây.
         error_message: Thông điệp lỗi chi tiết nếu có.
         raw_ref: Đường dẫn tệp phản hồi thô khi lô SOFT_FAIL, để chẩn đoán.
+        model_used: Mã mô hình thực tế đã sử dụng để xử lý lô.
     """
 
     ok: bool
@@ -57,6 +72,7 @@ class AgyExecutionResult:
     latency_seconds: float = 0.0
     error_message: str = ""
     raw_ref: str | None = None
+    model_used: str = ""
 
 
 RAW_DUMP_LIMIT = 256 * 1024
@@ -119,6 +135,228 @@ def resolve_agy() -> str:
         if cand.exists():
             return str(cand)
     return "agy"
+
+
+def _ops_agy_model() -> str:
+    """Đọc `wave.agy_model` từ cấu hình ops nếu tệp tồn tại và hợp lệ.
+
+    Returns:
+        Chuỗi mã mô hình trong cấu hình ops, hoặc chuỗi rỗng khi không đọc được.
+    """
+    try:
+        from src.ops.config import load_config
+
+        cfg = load_config() or {}
+        return str((cfg.get("wave") or {}).get("agy_model") or "").strip()
+    except Exception:  # noqa: BLE001 — giữ AgyRunner độc lập nếu cấu hình ops lỗi
+        return ""
+
+
+def configured_agy_model(explicit: str | None = None) -> str:
+    """Xác định mã mô hình agy theo thứ tự ưu tiên cấu hình.
+
+    Thứ tự ưu tiên: tham số truyền trực tiếp (`--model`), biến môi trường
+    `MONOCLE_AGY_MODEL`, cấu hình `ops.yaml:wave.agy_model`, và `DEFAULT_MODEL`.
+
+    Args:
+        explicit: Mã mô hình truyền tường minh từ caller hoặc CLI.
+
+    Returns:
+        Mã mô hình đã chọn.
+    """
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    env_model = os.environ.get("MONOCLE_AGY_MODEL", "").strip()
+    if env_model:
+        return env_model
+    ops_model = _ops_agy_model()
+    if ops_model:
+        return ops_model
+    return DEFAULT_MODEL
+
+
+def normalize_model_key(name: str) -> str:
+    """Chuẩn hóa tên hoặc mã mô hình về chuỗi chữ-số viết thường để đối chiếu.
+
+    Args:
+        name: Mã máy (`gemini-4-hydrogen-low`) hoặc tên hiển thị (`Gemini 4 Hydrogen (Low)`).
+
+    Returns:
+        Chuỗi khóa đã loại bỏ ký tự phân tách.
+    """
+    return re.sub(r"[^a-z0-9]+", "", (name or "").casefold())
+
+
+def parse_agy_models(output: str) -> dict[str, str]:
+    """Phân tích đầu ra lệnh `agy models` thành ánh xạ mã máy sang tên hiển thị.
+
+    Args:
+        output: Chuỗi stdout nguyên văn từ `agy models`.
+
+    Returns:
+        Từ điển `{machine_id: display_name}`.
+    """
+    catalog: dict[str, str] = {}
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip("\r\n")
+        if not line.strip():
+            continue
+        low = line.strip().casefold()
+        if low.startswith("fetching available models") or low.startswith("available models"):
+            continue
+        if "\t" in line:
+            machine_id, display_name = line.split("\t", 1)
+            mid = machine_id.strip()
+            disp = display_name.strip()
+            if mid:
+                catalog[mid] = disp or mid
+    return catalog
+
+
+def discover_agy_models(
+    *,
+    agy_bin: str | None = None,
+    runner_fn: Callable[..., Any] | None = None,
+    timeout: int = 15,
+) -> dict[str, str]:
+    """Truy vấn danh sách mô hình khả dụng từ `agy models`.
+
+    Args:
+        agy_bin: Đường dẫn tới tệp thực thi `agy`. Mặc định gọi `resolve_agy()`.
+        runner_fn: Hàm chạy lệnh thay thế phục vụ kiểm thử.
+        timeout: Thời gian chờ tối đa tính bằng giây.
+
+    Returns:
+        Từ điển `{machine_id: display_name}`, hoặc từ điển rỗng nếu truy vấn thất bại.
+    """
+    cmd = [agy_bin or resolve_agy(), "models"]
+    try:
+        if runner_fn is not None:
+            proc = runner_fn(cmd, timeout=timeout)
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if getattr(proc, "returncode", 1) != 0:
+        return {}
+    return parse_agy_models(getattr(proc, "stdout", "") or "")
+
+
+def models_match(
+    expected: str,
+    reported: str,
+    catalog: dict[str, str] | None = None,
+) -> bool:
+    """Kiểm tra mô hình khởi tạo thực tế có khớp mô hình yêu cầu hay không.
+
+    Args:
+        expected: Mã mô hình mong đợi (ví dụ `gemini-4-hydrogen-low`).
+        reported: Chuỗi mô hình trong sự kiện `init` (mã máy hoặc tên hiển thị).
+        catalog: Danh mục ánh xạ `{machine_id: display_name}` từ `agy models`.
+
+    Returns:
+        True nếu khớp hoặc `reported` rỗng, ngược lại False.
+    """
+    if not reported:
+        return True
+    exp_clean = (expected or "").strip()
+    rep_clean = (reported or "").strip()
+    exp_low = exp_clean.casefold()
+    rep_low = rep_clean.casefold()
+    if exp_low and (exp_low == rep_low or rep_low.rsplit("/", 1)[-1] == exp_low):
+        return True
+    exp_norm = normalize_model_key(exp_clean)
+    rep_norm = normalize_model_key(rep_clean)
+    if exp_norm and exp_norm == rep_norm:
+        return True
+    if catalog:
+        if exp_clean in catalog and normalize_model_key(catalog[exp_clean]) == rep_norm:
+            return True
+        for mid, disp in catalog.items():
+            mid_norm = normalize_model_key(mid)
+            disp_norm = normalize_model_key(disp)
+            if exp_norm in (mid_norm, disp_norm) and rep_norm in (mid_norm, disp_norm):
+                return True
+    return False
+
+
+def resolve_agy_model(
+    preferred: str | None = None,
+    *,
+    available: dict[str, str] | None = None,
+    allowlist: tuple[str, ...] = AGY_FALLBACK_MODELS,
+) -> tuple[str, dict[str, Any]]:
+    """Đối chiếu mô hình yêu cầu với danh mục `agy models` và dự phòng theo allowlist.
+
+    Chỉ chuyển sang mô hình dự phòng khi danh mục khả dụng khác rỗng, mô hình yêu cầu
+    không tồn tại trong danh mục và có ứng viên nằm trong `allowlist`. Không tự ý
+    chọn mô hình ngoài danh sách phê duyệt.
+
+    Args:
+        preferred: Mã mô hình ưu tiên truyền trực tiếp.
+        available: Từ điển `{machine_id: display_name}` đã khám phá.
+        allowlist: Danh sách mã mô hình được phép dùng dự phòng theo thứ tự ưu tiên.
+
+    Returns:
+        Bộ đôi `(resolved_model, metadata_dict)`.
+    """
+    req = configured_agy_model(preferred)
+    if not available:
+        return req, {
+            "requested_model": req,
+            "resolved_model": req,
+            "fallback_used": False,
+            "reason": "discovery_unavailable",
+        }
+
+    if req in available:
+        return req, {
+            "requested_model": req,
+            "resolved_model": req,
+            "fallback_used": False,
+            "reason": "matched",
+        }
+
+    req_norm = normalize_model_key(req)
+    for mid, disp in available.items():
+        if req_norm in (normalize_model_key(mid), normalize_model_key(disp)):
+            return mid, {
+                "requested_model": req,
+                "resolved_model": mid,
+                "fallback_used": False,
+                "reason": "matched",
+            }
+
+    norm_to_id = {normalize_model_key(mid): mid for mid in available}
+    for cand in allowlist:
+        matched_id = cand if cand in available else norm_to_id.get(normalize_model_key(cand))
+        if matched_id:
+            msg = (
+                f"Mô hình agy '{req}' không khả dụng; chuyển sang mô hình dự phòng "
+                f"trong allowlist: '{matched_id}'."
+            )
+            warnings.warn(msg, RuntimeWarning, stacklevel=2)
+            print(msg, file=sys.stderr)
+            return matched_id, {
+                "requested_model": req,
+                "resolved_model": matched_id,
+                "fallback_used": True,
+                "reason": f"invalid_model:{req}->{matched_id}",
+            }
+
+    return req, {
+        "requested_model": req,
+        "resolved_model": req,
+        "fallback_used": False,
+        "reason": "no_allowlist_candidate_available",
+    }
 
 
 def _write_if_changed(path: Path, content: str) -> None:
@@ -237,31 +475,66 @@ class AgyRunner:
         *,
         profile_root: Path | None = None,
         work_root: Path | None = None,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
+        effort: str | None = None,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         max_profile_slots: int = 8,
+        model_discovery: Callable[[], dict[str, str]] | None = None,
     ):
         """Khởi tạo AgyRunner với các cấu hình thư mục cách ly.
 
         Args:
             profile_root: Thư mục gốc chứa các sandbox profile.
             work_root: Thư mục làm việc rỗng ngoài kho mã.
-            model: Mã mô hình sử dụng.
+            model: Mã mô hình sử dụng. None đọc theo thứ tự ưu tiên cấu hình.
+            effort: Mức suy luận tùy chọn (`low`, `medium`, `high`, `xhigh`, `max`).
             timeout_seconds: Thời gian tối đa chờ phản hồi.
             max_profile_slots: Số lượng khe hồ sơ bền vững tối đa trong bể.
+            model_discovery: Hàm khám phá mô hình thay thế phục vụ kiểm thử.
         """
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         self.profile_root = profile_root or (local_app / "news-scape" / "agy_profiles")
         self.work_root = work_root or (local_app / "news-scape" / "agy_work")
-        self.model = model
+        self.requested_model = configured_agy_model(model)
+        self.model = self.requested_model
+        raw_effort = (effort if effort is not None else os.environ.get("MONOCLE_AGY_EFFORT", "")).strip().lower()
+        self.effort: str | None = raw_effort if raw_effort in VALID_EFFORTS else None
         self.timeout_seconds = timeout_seconds
         self.max_profile_slots = max(1, int(max_profile_slots))
+        self._model_discovery = model_discovery
+        self._model_lock = threading.Lock()
+        self._model_resolved = False
+        self._available_models: dict[str, str] = {}
+        self._model_resolution: dict[str, Any] = {}
         self._slot_pool: queue.Queue[int] = queue.Queue()
         for idx in range(self.max_profile_slots):
             self._slot_pool.put(idx)
 
         self.profile_root.mkdir(parents=True, exist_ok=True)
         self.work_root.mkdir(parents=True, exist_ok=True)
+
+    def resolve_model(self, *, force: bool = False) -> str:
+        """Đối chiếu và chốt mô hình hiệu lực một lần cho thực thể runner.
+
+        Args:
+            force: Buộc chạy lại bước khám phá `agy models` kể cả khi đã chốt.
+
+        Returns:
+            Mã mô hình thực tế sẽ dùng khi gọi Antigravity CLI.
+        """
+        with self._model_lock:
+            if self._model_resolved and not force:
+                return self.model
+            available = self._model_discovery() if self._model_discovery is not None else discover_agy_models()
+            self._available_models = dict(available or {})
+            resolved, info = resolve_agy_model(
+                self.requested_model,
+                available=self._available_models,
+            )
+            self.model = resolved
+            self._model_resolution = info
+            self._model_resolved = True
+            return self.model
 
     @contextmanager
     def _checkout_slot(self, batch_id: str) -> Iterator[tuple[str, Path, Path]]:
@@ -311,6 +584,9 @@ class AgyRunner:
             Đối tượng AgyExecutionResult chứa trạng thái và số đo chi tiết.
         """
         from src.ops import trace as tracing
+
+        if mock_subprocess is None or self._model_discovery is not None:
+            self.resolve_model()
 
         parent = os.environ.get(tracing.ENV_PARENT)
         with tracing.span(f"lô {batch_id}", "agent", "article-processor",
@@ -366,14 +642,15 @@ class AgyRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         if core_text is None:
-            if not CORE_PATH.exists():
+            core_file = _core_path()
+            if not core_file.exists():
                 return AgyExecutionResult(
                     ok=False,
                     batch_id=batch_id,
                     status="FATAL",
-                    error_message=f"Không tìm thấy tệp tiền tố quy chuẩn: {CORE_PATH}",
+                    error_message=f"Không tìm thấy tệp tiền tố quy chuẩn: {core_file}",
                 )
-            core_text = CORE_PATH.read_text(encoding="utf-8")
+            core_text = core_file.read_text(encoding="utf-8")
 
         # 1. Đọc nội dung gói công việc đầu vào
         try:
@@ -399,13 +676,17 @@ class AgyRunner:
                 "article-processor",
                 "--model",
                 self.model,
+            ]
+            if self.effort in VALID_EFFORTS:
+                cmd.extend(["--effort", self.effort])
+            cmd.extend([
                 "--input-format",
                 "stream-json",
                 "--output-format",
                 "stream-json",
                 f"--print-timeout={self.timeout_seconds}s",
                 "--disable-slash-commands",
-            ]
+            ])
 
             env = os.environ.copy()
             env["USERPROFILE"] = str(profile_dir)
@@ -543,14 +824,17 @@ class AgyRunner:
                 ev_type = ev.get("type") or ev.get("event")
                 if ev_type == "init":
                     init_data = ev.get("init") or ev.get("data", {})
-                    # Kiểm tra mô hình ghim
-                    if init_data.get("model") and self.model not in init_data.get("model", ""):
+                    reported_model = init_data.get("model")
+                    if reported_model and not models_match(
+                        self.model, str(reported_model), self._available_models
+                    ):
                         return AgyExecutionResult(
                             ok=False,
                             batch_id=batch_id,
                             status="FATAL",
                             latency_seconds=latency,
-                            error_message=f"Mô hình khởi tạo ({init_data.get('model')}) không khớp ({self.model}).",
+                            error_message=f"Mô hình khởi tạo ({reported_model}) không khớp ({self.model}).",
+                            model_used=self.model,
                         )
                 elif ev_type == "step_update":
                     step = ev.get("step_update") or ev.get("step", {})
@@ -628,6 +912,9 @@ class AgyRunner:
             "denied_actions": denied_actions,
             "attempts": attempt + 1,
         }
+        if self.model != self.requested_model or self._model_resolution.get("fallback_used"):
+            meta_info["requested_model"] = self.requested_model
+            meta_info["model_fallback"] = self._model_resolution
         if tool_warning:
             meta_info["warning"] = tool_warning
         safe_json_dump(meta_info, meta_file)
@@ -640,6 +927,7 @@ class AgyRunner:
             usage=usage_data,
             latency_seconds=latency,
             error_message="; ".join(domain_errors) if domain_errors else "",
+            model_used=self.model,
         )
 
     def run_wave(
@@ -648,6 +936,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         concurrency: int = 2,
+        mock_subprocess: Any | None = None,
     ) -> dict[str, Any]:
         """Chạy toàn bộ các lô bài viết trong một đợt phân tích song song.
 
@@ -655,10 +944,13 @@ class AgyRunner:
             manifest_data: Dữ liệu tệp manifest wave_<wave>.json.
             out_dir: Thư mục lưu trữ kết quả đầu ra.
             concurrency: Số tiến trình chạy song song tối đa (mặc định 2).
+            mock_subprocess: Hàm giả lập subprocess tùy chọn phục vụ kiểm thử.
 
         Returns:
             Báo cáo tổng hợp kết quả của cả đợt.
         """
+        if mock_subprocess is None or self._model_discovery is not None:
+            self.resolve_model()
         batches = manifest_data.get("batches", [])
         wave = manifest_data.get("wave", "unknown")
         results: list[AgyExecutionResult] = []
@@ -669,9 +961,11 @@ class AgyRunner:
                 bid = b["batch_id"]
                 task_file_str = b.get("path") or b.get("packet_file") or b.get("task_file")
                 if not task_file_str:
-                    task_file_str = str(PROJECT_ROOT / "data" / "agent_tasks" / "article" / f"{bid}.task.json")
+                    task_file_str = str(get_data_paths().article_tasks / f"{bid}.task.json")
                 tpath = Path(task_file_str)
-                future = executor.submit(self.run_batch, bid, tpath, out_dir)
+                future = executor.submit(
+                    self.run_batch, bid, tpath, out_dir, mock_subprocess=mock_subprocess
+                )
                 future_to_batch[future] = bid
 
             for future in concurrent.futures.as_completed(future_to_batch):

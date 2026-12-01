@@ -34,14 +34,17 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="Nạp agent-output-v1 do agent NGOÀI sinh ra")
     ap.add_argument("target", nargs="+",
                     help="một hoặc nhiều output.json, hoặc thư mục chứa outputs")
-    ap.add_argument("--task-dir", default="data/agent_tasks", help="Thư mục task packets (mặc định: data/agent_tasks)")
+    from src.core.config import get_data_paths, resolve_db_path
+
+    ap.add_argument("--task-dir", default=None, help="Thư mục task packets (mặc định: <data_dir>/agent_tasks)")
     ap.add_argument("--no-archive", action="store_true", help="Không tự động archive task packet khi DoD pass")
     ap.add_argument("--allow-partial", action="store_true",
                     help="Cho phép bản ghi lẻ trượt DoD khi đã ghi nhận dod_pass=0 vào DB")
     args = ap.parse_args(argv)
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
-    runner = AgentRunner(ArticleStore(db_path=db_path), task_dir=args.task_dir)
+    task_dir = args.task_dir or str(get_data_paths().agent_tasks)
+    db_path = load_settings().get("database", {}).get("path") or str(resolve_db_path())
+    runner = AgentRunner(ArticleStore(db_path=db_path), task_dir=task_dir)
     done = failed = file_errors = 0
     done_aids: list[str] = []
     from src.agent.batch_handoff import unpack_batch_output

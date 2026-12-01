@@ -31,7 +31,7 @@ except ImportError:
     )
 
 
-def test_gateway_connection(model_name: str, base_url: str) -> bool:
+def check_gateway_connection(model_name: str, base_url: str) -> bool:
     """Gui truy van mau kiem tra thoi gian dap ung va do tuong thich schema.
 
     Args:
@@ -90,7 +90,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    success = test_gateway_connection(model_name=args.model, base_url=args.url)
+    success = check_gateway_connection(model_name=args.model, base_url=args.url)
     if not success:
         sys.exit(1)
 

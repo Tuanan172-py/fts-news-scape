@@ -9,20 +9,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from loguru import logger
 
-from src.core.config import load_settings, resolve_project_path
+from src.core.config import get_data_paths, resolve_db_path
 from src.core.stdio import force_utf8_stdio
 from src.db.store import ArticleStore
 from src.pipeline.run import process_meta
 
 force_utf8_stdio()
 
-RAW_DIR = resolve_project_path("data/raw_html")
+_INIT_RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw_html"
+RAW_DIR = _INIT_RAW_DIR
+
+
+def _raw_dir() -> Path:
+    return Path(RAW_DIR) if Path(RAW_DIR) != _INIT_RAW_DIR else get_data_paths().raw_html
 
 
 def iter_meta(domain: str | None, date: str | None):
-    root = RAW_DIR / domain if domain else RAW_DIR
+    base = _raw_dir()
+    root = base / domain if domain else base
     if domain and date:
-        root = RAW_DIR / domain / date
+        root = base / domain / date
     if not root.exists():
         return
     yield from root.rglob("*.meta.json")
@@ -31,7 +37,7 @@ def iter_meta(domain: str | None, date: str | None):
 def main(argv: list[str]) -> int:
     domain = argv[0] if len(argv) > 0 else None
     date = argv[1] if len(argv) > 1 else None
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    db_path = str(resolve_db_path())
     store = ArticleStore(db_path=db_path)
 
     logger.info("Scanning Bronze meta files (domain={}, date={})...", domain or "all", date or "all")

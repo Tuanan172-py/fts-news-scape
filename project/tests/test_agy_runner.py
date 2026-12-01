@@ -83,7 +83,7 @@ def test_agy_runner_run_batch_ok(tmp_path):
 
     # Giả lập phản hồi NDJSON chuẩn của agy
     mock_events = [
-        {"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {
             "type": "result",
             "data": {
@@ -140,7 +140,7 @@ def test_agy_runner_ban_ghi_sai_hop_dong_thanh_partial(tmp_path):
     bad = [{"i": 0, "e": [], "s": "Tóm tắt có dấu.", "k": ["một", "hai"],
             "im": "Dòng tiền lan tỏa báo hiệu xu hướng tích cực cho thị trường.",
             "sn": "positive", "ts": "today", "c": [0, 1]}]
-    events = [{"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+    events = [{"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
               {"type": "result", "data": {"response": json.dumps(bad), "usage": {}}}]
     out = "\n".join(json.dumps(e) for e in events) + "\n"
 
@@ -192,7 +192,7 @@ def test_agy_runner_run_batch_violation_tool(tmp_path):
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Test", "p": ["p0"]}]}), encoding="utf-8")
 
     mock_events = [
-        {"type": "init", "data": {"model": "gemini-3.8-flash-low"}},
+        {"type": "init", "data": {"model": "gemini-4-hydrogen-low"}},
         {"type": "step_update", "step": {"type": "tool", "tool_name": "run_command"}},
         {"type": "result", "data": {"response": "[]", "usage": {}}},
     ]
@@ -220,7 +220,7 @@ def test_agy_runner_soft_fail_luu_phan_hoi_tho(tmp_path, monkeypatch):
     task_path = task_dir / f"{batch_id}.task.json"
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Tiêu đề", "p": ["Đoạn văn một."]}]}),
                          encoding="utf-8")
-    events = [{"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+    events = [{"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
               {"type": "result", "data": {"response": "Xin lỗi, tôi sk-abcdefghijklmnop1234 không làm được.",
                                           "usage": {}}}]
     out = "\n".join(json.dumps(e) for e in events) + "\n"

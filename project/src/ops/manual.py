@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from src.core.config import get_data_paths
 from src.ops import trace as tracing
 from src.ops.config import resolve_paths
 from src.ops.lanes import lane_of
@@ -13,7 +14,8 @@ from src.ops.store import ACTIVE_WAVE_STATUSES, OpsStore
 
 MODES = ("backlog", "bench", "adhoc")
 DAEMON_TRIGGERS = ("T1", "T2", "T3", "retry", "manual-run")
-BENCH_ROOT = Path(__file__).resolve().parents[2] / "data" / "agent_bench"
+_INIT_BENCH_ROOT = Path(__file__).resolve().parents[2] / "data" / "agent_bench"
+BENCH_ROOT = _INIT_BENCH_ROOT
 
 
 class ManualGate:
@@ -47,7 +49,8 @@ class ManualGate:
     @property
     def bench_dir(self) -> Path:
         """Thư mục đầu ra riêng của đợt bench."""
-        return BENCH_ROOT / self.wave
+        root = Path(BENCH_ROOT) if Path(BENCH_ROOT) != _INIT_BENCH_ROOT else get_data_paths().agent_bench
+        return root / self.wave
 
     def exclude_ids(self) -> set[str]:
         """Liệt kê bài đang được đợt khác giữ chỗ; bench không loại bài nào.

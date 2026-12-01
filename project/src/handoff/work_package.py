@@ -78,13 +78,20 @@ def write_package(package: dict, base_dir: str = "data/work_packages") -> str:
     Returns:
         Đường dẫn tuyệt đối hoặc tương đối tới tệp tin gói công việc đã lưu.
     """
+    from src.core.config import resolve_data_path, resolve_project_path as _cfg_rpp
+
     domain = package.get("domain") or "unknown"
     yyyymmdd = ""
     if package.get("raw_html_path"):
         parts = package["raw_html_path"].replace("\\", "/").split("/")
         if len(parts) >= 2:
             yyyymmdd = parts[-2]
-    directory = os.path.join(str(resolve_project_path(base_dir)), domain,
+    if resolve_project_path is not _cfg_rpp:
+        resolved_base = resolve_project_path(base_dir)
+    else:
+        raw_base = str(base_dir).replace("\\", "/")
+        resolved_base = resolve_data_path(base_dir) if (raw_base.startswith("data/") or raw_base == "data") else resolve_project_path(base_dir)
+    directory = os.path.join(str(resolved_base), domain,
                              yyyymmdd or "unknown-date")
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{package['article_id']}.json")

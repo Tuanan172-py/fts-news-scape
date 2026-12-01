@@ -45,7 +45,13 @@ class SentimentEngine:
 
     def __init__(self, lexicon_dir: str = "data/lexicon",
                  pos_threshold: float = 0.2, neg_threshold: float = -0.2):
-        d = Path(lexicon_dir)
+        from src.core.config import resolve_asset
+
+        raw_dir = Path(lexicon_dir)
+        if lexicon_dir != "data/lexicon" and raw_dir.exists():
+            d = raw_dir
+        else:
+            d = resolve_asset(lexicon_dir)
         self.lex = _load_tsv(d / "vswn_polarity.tsv")
         self.lex.update(_load_tsv(d / "finance_terms.tsv"))
         self.pos_threshold = pos_threshold

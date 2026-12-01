@@ -58,7 +58,9 @@ def main(argv: list[str]) -> int:
                 if item_clean:
                     user_filter.append(item_clean)
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    from src.core.config import resolve_db_path
+
+    db_path = str(resolve_db_path())
     store = ArticleStore(db_path=db_path)
     if args.sync:
         from src.pipeline.derive import rederive_incremental
@@ -81,7 +83,7 @@ def main(argv: list[str]) -> int:
     if args.days:
         filter_details.append(f"days={args.days}")
     filter_str = f" ({', '.join(filter_details)})" if filter_details else ""
-    print(f"exported={len(exported)} → data/agent_tasks/ (require_l1={args.require_l1}, subscriber_only={args.subscriber_only}){filter_str}")
+    print(f"exported={len(exported)} → {runner.task_dir} (require_l1={args.require_l1}, subscriber_only={args.subscriber_only}){filter_str}")
 
     if not exported and args.require_l1:
         print("Không có việc nào đã qua L1. Chạy scripts/l1_route.py + l1_ingest.py trước, "

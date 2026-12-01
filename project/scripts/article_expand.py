@@ -16,6 +16,7 @@ import argparse
 import glob
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,24 +36,53 @@ from src.agent.article_contract import (               # noqa: E402,F401
     SENTIMENT_MAP,
     TIME_MAP,
     compute_catalyst_score,
+    eligible_citation_paragraphs,
     parse_and_validate,
     parse_vn_numeric_value,
+    resolve_qf_target,
     salvage_records,
     unwrap_tool_envelope,
 )
 from src.agent.kg_resolver import expand_kg_entities   # noqa: E402
 from src.agent.l1_router import TYPE_GROUP             # noqa: E402
+from src.core.config import UnsafeDatabasePathError, get_data_paths  # noqa: E402
 from src.core.stdio import force_utf8_stdio            # noqa: E402
+from src.db.preflight import resolve_db_path           # noqa: E402
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = PROJECT_ROOT / "data"
-TASK_DIR = DATA_ROOT / "agent_tasks" / "article"
-IN_DIR = DATA_ROOT / "agent_outputs_article"
-L1_OUT_DIR = DATA_ROOT / "agent_outputs_l1"
-GOLD_OUT_DIR = DATA_ROOT / "agent_outputs"
-MENTIONS_DIR = DATA_ROOT / "article_mentions"
+_INIT_TASK_DIR = DATA_ROOT / "agent_tasks" / "article"
+_INIT_IN_DIR = DATA_ROOT / "agent_outputs_article"
+_INIT_L1_OUT_DIR = DATA_ROOT / "agent_outputs_l1"
+_INIT_GOLD_OUT_DIR = DATA_ROOT / "agent_outputs"
+_INIT_MENTIONS_DIR = DATA_ROOT / "article_mentions"
+TASK_DIR = _INIT_TASK_DIR
+IN_DIR = _INIT_IN_DIR
+L1_OUT_DIR = _INIT_L1_OUT_DIR
+GOLD_OUT_DIR = _INIT_GOLD_OUT_DIR
+MENTIONS_DIR = _INIT_MENTIONS_DIR
+
+
+def _task_dir() -> Path:
+    return Path(TASK_DIR) if Path(TASK_DIR) != _INIT_TASK_DIR else get_data_paths().article_tasks
+
+
+def _in_dir() -> Path:
+    return Path(IN_DIR) if Path(IN_DIR) != _INIT_IN_DIR else get_data_paths().article_outputs
+
+
+def _l1_out_dir() -> Path:
+    return Path(L1_OUT_DIR) if Path(L1_OUT_DIR) != _INIT_L1_OUT_DIR else get_data_paths().l1_outputs
+
+
+def _gold_out_dir() -> Path:
+    return Path(GOLD_OUT_DIR) if Path(GOLD_OUT_DIR) != _INIT_GOLD_OUT_DIR else get_data_paths().gold_outputs
+
+
+def _mentions_dir() -> Path:
+    return Path(MENTIONS_DIR) if Path(MENTIONS_DIR) != _INIT_MENTIONS_DIR else get_data_paths().mentions
 
 CATEGORY_KEYS = ("ticker_company", "etf_fund", "index", "exchange",
                  "industry_sector", "macro_geo", "asset_class", "institution")
@@ -221,7 +251,13 @@ def _is_index(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def build_gold_output(article_id: str, record: dict, paragraphs: list[str]) -> tuple[dict | None, str]:
+def build_gold_output(
+    article_id: str,
+    record: dict,
+    paragraphs: list[str],
+    *,
+    title: str = "",
+) -> tuple[dict | None, str]:
     """Dựng bản ghi phân tích nội dung theo lược đồ `agent-output-v2-lean`.
 
     Trích dẫn được lấy **nguyên văn theo chỉ số đoạn** mà mô hình chỉ ra, nên chúng
@@ -233,6 +269,7 @@ def build_gold_output(article_id: str, record: dict, paragraphs: list[str]) -> t
         article_id: Định danh bài viết.
         record: Bản ghi gọn do mô hình phát.
         paragraphs: Mảng đoạn văn đã gửi cho mô hình trong packet.
+        title: Tiêu đề bài viết dùng đối chiếu số liệu gắn ở tiêu đề (`p_idx == -1`).
 
     Returns:
         Cặp gồm bản ghi đúng lược đồ và chuỗi lý do khi phải bỏ qua bài.
@@ -252,7 +289,7 @@ def build_gold_output(article_id: str, record: dict, paragraphs: list[str]) -> t
     if record.get("ts") not in TIME_MAP:
         return None, "ts ngoài enum"
 
-    eligible = [p for p in paragraphs if len(p) >= MIN_CITATION_CHARS]
+    eligible = eligible_citation_paragraphs(paragraphs)
     need = 1 if len(eligible) < 2 else 2
     citations: list[str] = []
     for raw in record.get("c") or []:
@@ -289,16 +326,18 @@ def build_gold_output(article_id: str, record: dict, paragraphs: list[str]) -> t
             for q in record.get("qf") or []:
                 if isinstance(q, (list, tuple)) and len(q) == 4:
                     p_idx, metric, val_span, delta = q
-                    if _is_index(p_idx) and 0 <= p_idx < len(paragraphs) and str(val_span) in (paragraphs[p_idx] or ""):
+                    val_str = str(val_span).strip()
+                    target_text = resolve_qf_target(p_idx, title, paragraphs)
+                    if target_text is not None and val_str and val_str in target_text:
                         qfacts.append({
                             "paragraph_index": p_idx,
                             "metric": str(metric),
-                            "value_span": str(val_span),
+                            "value_span": val_str,
                             "delta": str(delta),
-                            "normalized_value": parse_vn_numeric_value(str(val_span)),
+                            "normalized_value": parse_vn_numeric_value(val_str),
                         })
             row["quant_facts"] = qfacts
-        row["catalyst_score"] = compute_catalyst_score(record)
+        row["catalyst_score"] = compute_catalyst_score(row)
     return row, ""
 
 
@@ -361,10 +400,49 @@ def load_repair_ids(task_dir: Path, batch_id: str) -> set[str]:
     return provided
 
 
+def _lookup_published_at(article_ids: set[str]) -> dict[str, str]:
+    """Tra cứu hàng loạt `published_at` ở chế độ chỉ đọc cho `.map.json` chưa có mốc thời gian.
+
+    Args:
+        article_ids: Tập định danh bài viết cần tra cứu.
+
+    Returns:
+        Từ điển ánh xạ `article_id -> published_at`, rỗng nếu không đọc được DB.
+    """
+    ids = sorted({str(a) for a in article_ids if a})
+    if not ids:
+        return {}
+    try:
+        db_path = resolve_db_path()
+        if not db_path.exists():
+            return {}
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    except (sqlite3.Error, UnsafeDatabasePathError, OSError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    try:
+        step = 200
+        for i in range(0, len(ids), step):
+            chunk = ids[i:i + step]
+            sql = (
+                "SELECT url_title_hash, published_at FROM articles "
+                f"WHERE url_title_hash IN ({','.join('?' * len(chunk))})"
+            )
+            for aid, pub in conn.execute(sql, chunk):
+                if aid and pub:
+                    out[str(aid)] = str(pub)
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return out
+
+
 def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
                   resolver: IntentResolver, reg, report: ResolveReport,
                   repaired_ids: set[str] | None = None,
-                  default_provenance: tuple[str, str] | None = None) -> dict:
+                  default_provenance: tuple[str, str] | None = None,
+                  published_at_map: dict[str, str] | None = None) -> dict:
     """Xử lý một lô đầu ra của mô hình thành các tệp kết quả.
 
     Args:
@@ -379,6 +457,8 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
             trong tập này không tính là thiếu, vì bản ghi của nó đã có trên đĩa.
         default_provenance: Cặp (provider, model) dùng khi lô không có tệp meta.
             Không truyền thì lô thiếu meta bị từ chối.
+        published_at_map: Bảng tra cứu `article_id -> published_at` dùng làm dự phòng
+            khi `.map.json` chưa mang trường `published_at`.
 
     Returns:
         Từ điển thống kê kết quả xử lý lô.
@@ -387,11 +467,21 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
     broken = parsed.counters.get("broken", 0)
     by_index = {str(i): r for i, r in parsed.records.items()}
     index_map = mapping.get("index") or {}
+    pub_map = mapping.get("published_at") or {}
+    if published_at_map is None:
+        missing_pub_ids = {
+            str(aid) for idx, aid in index_map.items()
+            if aid and not pub_map.get(idx)
+        }
+        published_at_map = _lookup_published_at(missing_pub_ids) if missing_pub_ids else {}
     articles = {str(a.get("i")): a for a in (packet.get("a") or [])}
 
-    L1_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    GOLD_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    MENTIONS_DIR.mkdir(parents=True, exist_ok=True)
+    l1_out_dir = _l1_out_dir()
+    gold_out_dir = _gold_out_dir()
+    mentions_dir = _mentions_dir()
+    l1_out_dir.mkdir(parents=True, exist_ok=True)
+    gold_out_dir.mkdir(parents=True, exist_ok=True)
+    mentions_dir.mkdir(parents=True, exist_ok=True)
 
     repaired_ids = repaired_ids or set()
     l1_rows: list[dict] = []
@@ -400,7 +490,7 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
     missing: list[str] = []
     gold_skipped: list[tuple[str, str]] = []
 
-    meta_path = IN_DIR / f"{batch_id}.meta.json"
+    meta_path = _in_dir() / f"{batch_id}.meta.json"
     batch_provider = batch_model = ""
     if meta_path.exists():
         try:
@@ -430,9 +520,14 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
         src = articles.get(idx) or {}
         title = src.get("t") or ""
         paragraphs = src.get("p") or []
+        as_of = pub_map.get(idx) or published_at_map.get(str(article_id)) or None
 
         resolved = resolver.resolve_many(
-            rec.get("e") or [], title=title, paragraphs=paragraphs, report=report
+            rec.get("e") or [],
+            title=title,
+            paragraphs=paragraphs,
+            published_at=as_of,
+            report=report,
         )
         article_sentiment = SENTIMENT_MAP.get(rec.get("sn"))
         resolved = expand_kg_entities(
@@ -440,6 +535,7 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
             title=title,
             paragraphs=paragraphs,
             article_sentiment=article_sentiment,
+            as_of=as_of,
             registry=reg,
         )
         code_ids = {d["entity_id"] for d in reg.detect(title)}
@@ -451,7 +547,7 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
                                        paragraphs=paragraphs,
                                        article_sentiment=article_sentiment))
 
-        gold, reason = build_gold_output(article_id, rec, paragraphs)
+        gold, reason = build_gold_output(article_id, rec, paragraphs, title=title)
         if gold:
             gold_rows.append(gold)
         else:
@@ -462,13 +558,13 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
             mention_rows.append(mentions)
 
     if l1_rows:
-        (L1_OUT_DIR / f"{batch_id}.output.json").write_text(
+        (l1_out_dir / f"{batch_id}.output.json").write_text(
             json.dumps(l1_rows, ensure_ascii=False, indent=1), encoding="utf-8")
     if gold_rows:
-        (GOLD_OUT_DIR / f"{batch_id}.output.json").write_text(
+        (gold_out_dir / f"{batch_id}.output.json").write_text(
             json.dumps(gold_rows, ensure_ascii=False, indent=1), encoding="utf-8")
     if mention_rows:
-        (MENTIONS_DIR / f"{batch_id}.mentions.json").write_text(
+        (mentions_dir / f"{batch_id}.mentions.json").write_text(
             json.dumps(mention_rows, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # Trần đếm hỏng là số bài lô này thật sự phải sinh, đã trừ phần lô vá gánh.
@@ -522,11 +618,14 @@ def drop_superseded_expanded(results: list[dict], outputs: list[str]) -> int:
             order[batch_id] = (Path(out_path).stat().st_mtime, batch_id)
         except OSError:
             continue
+    l1_out_dir = _l1_out_dir()
+    gold_out_dir = _gold_out_dir()
+    mentions_dir = _mentions_dir()
     by_batch: dict[str, list[tuple[str, dict]]] = {}
     for kind, filename, out_dir in (
-            ("l1", ".output.json", L1_OUT_DIR),
-            ("gold", ".output.json", GOLD_OUT_DIR),
-            ("mentions", ".mentions.json", MENTIONS_DIR)):
+            ("l1", ".output.json", l1_out_dir),
+            ("gold", ".output.json", gold_out_dir),
+            ("mentions", ".mentions.json", mentions_dir)):
         for r in results:
             path = out_dir / f"{r['batch_id']}{filename}"
             if not path.exists():
@@ -552,9 +651,9 @@ def drop_superseded_expanded(results: list[dict], outputs: list[str]) -> int:
     dropped = 0
     for r in results:
         for kind, filename, out_dir in (
-                ("l1", ".output.json", L1_OUT_DIR),
-                ("gold", ".output.json", GOLD_OUT_DIR),
-                ("mentions", ".mentions.json", MENTIONS_DIR)):
+                ("l1", ".output.json", l1_out_dir),
+                ("gold", ".output.json", gold_out_dir),
+                ("mentions", ".mentions.json", mentions_dir)):
             path = out_dir / f"{r['batch_id']}{filename}"
             if not path.exists():
                 continue
@@ -588,9 +687,9 @@ def main(argv=None) -> int:
         1 khi vượt ngưỡng hỏng, 2 khi không có việc.
     """
     ap = argparse.ArgumentParser(description="Bung bản ghi gọn thành hai lược đồ đầy đủ")
-    ap.add_argument("source", nargs="?", default=str(IN_DIR),
+    ap.add_argument("source", nargs="?", default=None,
                     help="Thư mục chứa đầu ra thô của mô hình")
-    ap.add_argument("--task-dir", default=str(TASK_DIR), help="Thư mục chứa packet")
+    ap.add_argument("--task-dir", default=None, help="Thư mục chứa packet")
     ap.add_argument("--batch", help="Chỉ xử lý một lô cụ thể")
     ap.add_argument("--wave", help="Chỉ xử lý các lô của một đợt, gồm cả lô vá")
     ap.add_argument("--default-provider", help="Provider cho lô không có tệp meta, ví dụ dsh")
@@ -600,8 +699,8 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="Xuất thống kê dạng JSON")
     args = ap.parse_args(argv)
 
-    src_dir = Path(args.source)
-    task_dir = Path(args.task_dir)
+    src_dir = Path(args.source) if args.source is not None else _in_dir()
+    task_dir = Path(args.task_dir) if args.task_dir is not None else _task_dir()
     # Không lọc thì mỗi lần hoàn tất lại bung mọi đợt cũ trong thư mục, và tỷ lệ hỏng
     # "cao nhất" lấy trên cả những đợt đã đóng từ lâu.
     pattern = (f"{args.batch}.output.json" if args.batch
@@ -617,6 +716,8 @@ def main(argv=None) -> int:
     report = ResolveReport()
     results = []
 
+    loaded_batches: list[tuple[str, dict, dict, str, set[str]]] = []
+    missing_pub_ids: set[str] = set()
     for out_path in outputs:
         batch_id = Path(out_path).name.replace(".output.json", "")
         packet_path = task_dir / f"{batch_id}.task.json"
@@ -628,10 +729,19 @@ def main(argv=None) -> int:
         mapping = json.loads(map_path.read_text(encoding="utf-8"))
         text = Path(out_path).read_text(encoding="utf-8")
         repaired_ids = load_repair_ids(task_dir, batch_id)
-        default_prov = ((args.default_provider, args.default_model or args.default_provider)
-                        if args.default_provider else None)
+        loaded_batches.append((batch_id, packet, mapping, text, repaired_ids))
+        pub_map = mapping.get("published_at") or {}
+        for idx, aid in (mapping.get("index") or {}).items():
+            if aid and not pub_map.get(idx):
+                missing_pub_ids.add(str(aid))
+
+    published_at_map = _lookup_published_at(missing_pub_ids) if missing_pub_ids else {}
+    default_prov = ((args.default_provider, args.default_model or args.default_provider)
+                    if args.default_provider else None)
+    for batch_id, packet, mapping, text, repaired_ids in loaded_batches:
         results.append(process_batch(batch_id, text, packet, mapping, resolver, reg,
-                                     report, repaired_ids, default_prov))
+                                     report, repaired_ids, default_prov,
+                                     published_at_map=published_at_map))
 
     if not results:
         print("Không lô nào xử lý được.")

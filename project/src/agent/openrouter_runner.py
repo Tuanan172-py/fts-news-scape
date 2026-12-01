@@ -21,18 +21,29 @@ from src.agent.article_contract import (
     result_meta,
     validate_response,
 )
+from src.core.config import get_data_paths, resolve_asset
 from src.core.staging import safe_json_dump
 from src.core.stdio import force_utf8_stdio
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PATH = PROJECT_ROOT / "data" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
+_INIT_CORE_PATH = PROJECT_ROOT / "data" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
+CORE_PATH = _INIT_CORE_PATH
+
+
+def _core_path() -> Path:
+    if Path(CORE_PATH) != _INIT_CORE_PATH:
+        return Path(CORE_PATH)
+    return resolve_asset("prefix/ARTICLE_SYSTEM_CORE.md")
 OPENROUTER_ENV = PROJECT_ROOT.parent / "openrouter" / ".env"
 DEFAULT_MODEL = "stealth/space-bunny-alpha"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("openrouter/free",)
+FALLBACK_STATUS_CODES = frozenset({429, 502, 503, 504, 524, 404})
+TRANSIENT_RETRY_STATUS_CODES = frozenset({429, 502, 503, 504, 524})
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_TIMEOUT_SECONDS = 300
-DEFAULT_MAX_TOKENS = 32000
+DEFAULT_MAX_TOKENS = 8192
 
 
 @dataclass
@@ -47,6 +58,7 @@ class OpenRouterExecutionResult:
         usage: Thông tin số lượng token sử dụng.
         latency_seconds: Thời gian thực thi tính bằng giây.
         error_message: Thông điệp lỗi chi tiết nếu có.
+        model_used: Mã mô hình thực tế đã hoàn tất yêu cầu.
     """
 
     ok: bool
@@ -56,6 +68,7 @@ class OpenRouterExecutionResult:
     usage: dict[str, int] = field(default_factory=dict)
     latency_seconds: float = 0.0
     error_message: str = ""
+    model_used: str = ""
 
 
 class OpenRouterRunner:
@@ -64,8 +77,11 @@ class OpenRouterRunner:
     Attributes:
         api_key: Khóa xác thực OpenRouter API.
         base_url: Địa chỉ endpoint API OpenRouter.
-        model: Tên mô hình suy luận sử dụng.
+        model: Tên mô hình suy luận chính.
+        fallback_models: Danh sách mô hình dự phòng khi mô hình chính lỗi hoặc trả rỗng.
         timeout_seconds: Thời gian tối đa cho mỗi lượt gọi.
+        max_tokens: Giới hạn token đầu ra tối đa mỗi yêu cầu.
+        retry_backoff_seconds: Hệ số thời gian chờ cơ sở giữa các lần thử lại.
         core_text: Toàn văn nội dung tiền tố hệ thống.
     """
 
@@ -76,7 +92,20 @@ class OpenRouterRunner:
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        fallback_models: tuple[str, ...] | list[str] | None = None,
+        retry_backoff_seconds: float = 3.0,
     ) -> None:
+        """Khởi tạo OpenRouterRunner với cấu hình kết nối và mô hình dự phòng.
+
+        Args:
+            api_key: Khóa OpenRouter API. Mặc định đọc từ env hoặc `openrouter/.env`.
+            base_url: URL cơ sở của API OpenRouter.
+            model: Mã mô hình chính.
+            timeout_seconds: Thời gian chờ tối đa mỗi yêu cầu (giây).
+            max_tokens: Số token đầu ra tối đa mỗi yêu cầu.
+            fallback_models: Danh sách mô hình dự phòng theo thứ tự ưu tiên.
+            retry_backoff_seconds: Thời gian chờ cơ sở khi thử lại lỗi tạm thời.
+        """
         self.api_key = api_key or os.getenv("OPENROUTER_API_KEY")
         if not self.api_key and OPENROUTER_ENV.exists():
             for line in OPENROUTER_ENV.read_text(encoding="utf-8").splitlines():
@@ -89,11 +118,18 @@ class OpenRouterRunner:
 
         self.base_url = (base_url or os.getenv("ROUTER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
         self.model = model
+        self.fallback_models: tuple[str, ...] = (
+            DEFAULT_FALLBACK_MODELS
+            if fallback_models is None
+            else tuple(m for m in fallback_models if m)
+        )
         self.timeout_seconds = timeout_seconds
         self.max_tokens = max_tokens
+        self.retry_backoff_seconds = float(retry_backoff_seconds)
 
-        if CORE_PATH.exists():
-            self.core_text = CORE_PATH.read_text(encoding="utf-8")
+        core_file = _core_path()
+        if core_file.exists():
+            self.core_text = core_file.read_text(encoding="utf-8")
         else:
             self.core_text = (
                 "Bạn là chuyên viên phân tích tài chính cấp cao. "
@@ -131,6 +167,7 @@ class OpenRouterRunner:
             res = self._run_batch_impl(batch_id, task_path, out_dir, max_attempts, force)
             sp.set(runner_status=res.status, items=len(res.records), usage=res.usage,
                    latency_s=round(res.latency_seconds, 2),
+                   model=res.model_used or self.model,
                    error=(res.error_message or "")[:200], tool_invoked=False,
                    denied_actions=False,
                    output_ref=str(out_dir / f"{batch_id}.output.json") if res.records else None)
@@ -181,6 +218,7 @@ class OpenRouterRunner:
                         records=cached_recs,
                         usage=meta_info.get("usage", {}),
                         latency_seconds=meta_info.get("latency_seconds", 0.0),
+                        model_used=str(meta_info.get("model_used") or self.model),
                     )
             except Exception:
                 pass
@@ -222,131 +260,166 @@ class OpenRouterRunner:
             "X-Title": "News-Scape Article Lane",
         }
 
-        req_payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": self.core_text},
-                {"role": "user", "content": user_message},
-            ],
-            "reasoning": {"effort": "minimal"},
-            "temperature": SAMPLING["temperature"],
-            "seed": SAMPLING["seed"],
-            "max_tokens": self.max_tokens,
-        }
-
+        models_to_try = [self.model] + [
+            m for m in self.fallback_models if m and m != self.model
+        ]
         out_dir.mkdir(parents=True, exist_ok=True)
-        raw_text = ""
-        usage_data: dict[str, int] = {}
-        latency = 0.0
+        total_latency = 0.0
+        last_status = "FATAL"
+        last_error = ""
+        last_model = self.model
+        n_expected = len(packet_items)
 
-        for attempt in range(max_attempts):
-            start_time = time.time()
-            try:
-                resp = requests.post(
-                    endpoint,
-                    json=req_payload,
-                    headers=headers,
-                    timeout=self.timeout_seconds,
-                )
-                latency = time.time() - start_time
-                if resp.status_code == 200:
-                    res_json = resp.json()
-                    choices = res_json.get("choices") or []
-                    if choices:
-                        raw_text = choices[0].get("message", {}).get("content") or ""
-                    usage_data = res_json.get("usage") or {}
+        for current_model in models_to_try:
+            last_model = current_model
+            req_payload = {
+                "model": current_model,
+                "messages": [
+                    {"role": "system", "content": self.core_text},
+                    {"role": "user", "content": user_message},
+                ],
+                "reasoning": {"effort": "minimal"},
+                "temperature": SAMPLING["temperature"],
+                "seed": SAMPLING["seed"],
+                "max_tokens": self.max_tokens,
+            }
+
+            raw_text = ""
+            usage_data: dict[str, int] = {}
+            got_200 = False
+
+            for attempt in range(max_attempts):
+                start_time = time.time()
+                try:
+                    resp = requests.post(
+                        endpoint,
+                        json=req_payload,
+                        headers=headers,
+                        timeout=self.timeout_seconds,
+                    )
+                    total_latency += time.time() - start_time
+                    if resp.status_code == 200:
+                        res_json = resp.json()
+                        choices = res_json.get("choices") or []
+                        if choices:
+                            raw_text = choices[0].get("message", {}).get("content") or ""
+                        usage_data = res_json.get("usage") or {}
+                        got_200 = True
+                        break
+
+                    if resp.status_code in (401, 403):
+                        return OpenRouterExecutionResult(
+                            ok=False,
+                            batch_id=batch_id,
+                            status="FATAL",
+                            latency_seconds=total_latency,
+                            error_message=f"HTTP {resp.status_code}: {resp.text[:300]}",
+                            model_used=current_model,
+                        )
+
+                    if resp.status_code == 404:
+                        last_status = "FATAL"
+                        last_error = f"HTTP 404: {resp.text[:300]}"
+                        break
+
+                    if resp.status_code in TRANSIENT_RETRY_STATUS_CODES:
+                        last_status = "RETRYABLE"
+                        last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
+                        if attempt < max_attempts - 1:
+                            time.sleep(self.retry_backoff_seconds * (attempt + 1))
+                            continue
+                        break
+
+                    return OpenRouterExecutionResult(
+                        ok=False,
+                        batch_id=batch_id,
+                        status="FATAL",
+                        latency_seconds=total_latency,
+                        error_message=f"HTTP {resp.status_code}: {resp.text[:300]}",
+                        model_used=current_model,
+                    )
+
+                except requests.Timeout:
+                    total_latency += time.time() - start_time
+                    last_status = "TIMEOUT"
+                    last_error = f"Quá thời gian chờ {self.timeout_seconds}s."
+                    if attempt < max_attempts - 1:
+                        time.sleep(self.retry_backoff_seconds * (attempt + 1))
+                        continue
+                    break
+                except Exception as exc:
+                    total_latency += time.time() - start_time
+                    last_status = "FATAL"
+                    last_error = f"Lỗi kết nối: {exc}"
                     break
 
-                if resp.status_code in (429, 502, 503, 504, 524) and attempt < max_attempts - 1:
-                    time.sleep(3 * (attempt + 1))
-                    continue
+            if not got_200:
+                continue
 
-                return OpenRouterExecutionResult(
-                    ok=False,
-                    batch_id=batch_id,
-                    status="RETRYABLE" if resp.status_code in (429, 502, 503, 524) else "FATAL",
-                    latency_seconds=latency,
-                    error_message=f"HTTP {resp.status_code}: {resp.text[:300]}",
-                )
+            parsed = validate_response(raw_text, packet_items)
+            if parsed.counters.get("raw_records", 0) == 0:
+                last_status = "FATAL"
+                last_error = f"Không bóc được bản ghi JSON nào | Đầu ra thô: {raw_text[:200]}"
+                continue
 
-            except requests.Timeout:
-                latency = time.time() - start_time
-                if attempt < max_attempts - 1:
-                    time.sleep(3 * (attempt + 1))
-                    continue
-                return OpenRouterExecutionResult(
-                    ok=False,
-                    batch_id=batch_id,
-                    status="TIMEOUT",
-                    latency_seconds=latency,
-                    error_message=f"Quá thời gian chờ {self.timeout_seconds}s.",
-                )
-            except Exception as exc:
-                latency = time.time() - start_time
-                return OpenRouterExecutionResult(
-                    ok=False,
-                    batch_id=batch_id,
-                    status="FATAL",
-                    latency_seconds=latency,
-                    error_message=f"Lỗi kết nối: {exc}",
-                )
+            valid_recs = list(parsed.records.values())
+            contract_meta = result_meta(parsed)
+            domain_errors = contract_meta["domain_errors"]
+            n_valid = len(valid_recs)
 
-        parsed = validate_response(raw_text, packet_items)
-        if parsed.counters.get("raw_records", 0) == 0:
+            if n_valid == 0:
+                last_status = "FATAL"
+                last_error = f"Không có bản ghi nào hợp lệ: {'; '.join(domain_errors[:3])}"
+                continue
+
+            safe_json_dump(valid_recs, out_file)
+
+            status = "OK" if n_valid >= n_expected else "PARTIAL"
+            meta_info = {
+                **request_meta(
+                    "openrouter",
+                    current_model,
+                    sampling={
+                        "temperature": SAMPLING["temperature"],
+                        "seed": SAMPLING["seed"],
+                        "max_tokens": self.max_tokens,
+                        "reasoning": "minimal",
+                    },
+                    prefix_sha256=hashlib.sha256(self.core_text.encode("utf-8")).hexdigest(),
+                ),
+                "batch_id": batch_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "items_expected": n_expected,
+                "items_valid": n_valid,
+                "latency_seconds": round(total_latency, 2),
+                "usage": usage_data,
+                "status": status,
+                **contract_meta,
+            }
+            if current_model != self.model:
+                meta_info["primary_model"] = self.model
+                if last_error:
+                    meta_info["failover_reason"] = last_error
+            safe_json_dump(meta_info, meta_file)
+
             return OpenRouterExecutionResult(
-                ok=False,
+                ok=n_valid > 0,
                 batch_id=batch_id,
-                status="FATAL",
-                latency_seconds=latency,
-                error_message=f"Không bóc được bản ghi JSON nào | Đầu ra thô: {raw_text[:200]}",
+                status=status,
+                records=valid_recs,
+                usage=usage_data,
+                latency_seconds=total_latency,
+                error_message="; ".join(domain_errors) if domain_errors else "",
+                model_used=current_model,
             )
 
-        valid_recs = list(parsed.records.values())
-        contract_meta = result_meta(parsed)
-        domain_errors = contract_meta["domain_errors"]
-        n_expected = len(packet_items)
-        n_valid = len(valid_recs)
-
-        if n_valid == 0:
-            return OpenRouterExecutionResult(
-                ok=False,
-                batch_id=batch_id,
-                status="FATAL",
-                latency_seconds=latency,
-                error_message=f"Không có bản ghi nào hợp lệ: {'; '.join(domain_errors[:3])}",
-            )
-
-        # Ghi kết quả đầu ra
-        out_file = out_dir / f"{batch_id}.output.json"
-        safe_json_dump(valid_recs, out_file)
-
-        meta_file = out_dir / f"{batch_id}.meta.json"
-        meta_info = {
-            **request_meta(
-                "openrouter", self.model,
-                sampling={"temperature": SAMPLING["temperature"], "seed": SAMPLING["seed"],
-                          "max_tokens": self.max_tokens, "reasoning": "minimal"},
-                prefix_sha256=hashlib.sha256(self.core_text.encode("utf-8")).hexdigest()),
-            "batch_id": batch_id,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "items_expected": n_expected,
-            "items_valid": n_valid,
-            "latency_seconds": round(latency, 2),
-            "usage": usage_data,
-            "status": "OK" if n_valid >= n_expected else "PARTIAL",
-            **contract_meta,
-        }
-        safe_json_dump(meta_info, meta_file)
-
-        status = "OK" if n_valid >= n_expected else "PARTIAL"
         return OpenRouterExecutionResult(
-            ok=n_valid > 0,
+            ok=False,
             batch_id=batch_id,
-            status=status,
-            records=valid_recs,
-            usage=usage_data,
-            latency_seconds=latency,
-            error_message="; ".join(domain_errors) if domain_errors else "",
+            status=last_status,
+            latency_seconds=total_latency,
+            error_message=last_error,
+            model_used=last_model,
         )
 
     def run_wave(
@@ -378,7 +451,7 @@ class OpenRouterRunner:
                 bid = b["batch_id"]
                 task_file_str = b.get("path") or b.get("packet_file") or b.get("task_file")
                 if not task_file_str:
-                    task_file_str = str(PROJECT_ROOT / "data" / "agent_tasks" / "article" / f"{bid}.task.json")
+                    task_file_str = str(get_data_paths().article_tasks / f"{bid}.task.json")
                 tpath = Path(task_file_str)
                 future = executor.submit(self.run_batch, bid, tpath, out_dir, 2, force)
                 future_to_batch[future] = bid

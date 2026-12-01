@@ -16,11 +16,18 @@ from typing import Any
 import yaml
 from loguru import logger
 
-from src.core.config import resolve_source_domain
+from src.core.config import get_data_paths, resolve_source_domain
 from src.core.models import VN_TZ
 
 DOMAINS_DIR = Path(__file__).resolve().parents[2] / "domains"
-REPORTS_DIR = Path(__file__).resolve().parents[2] / "data" / "reports" / "daily"
+_INIT_REPORTS_DIR = Path(__file__).resolve().parents[2] / "data" / "reports" / "daily"
+REPORTS_DIR = _INIT_REPORTS_DIR
+
+
+def _reports_dir() -> Path:
+    if Path(REPORTS_DIR) != _INIT_REPORTS_DIR:
+        return Path(REPORTS_DIR)
+    return get_data_paths().reports / "daily"
 
 
 class DomainReporter:
@@ -111,7 +118,7 @@ class DomainReporter:
             )
 
         # Write to file
-        report_path = REPORTS_DIR / f"{domain}-{today}.md"
+        report_path = _reports_dir() / f"{domain}-{today}.md"
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(buf.getvalue(), encoding="utf-8")
 

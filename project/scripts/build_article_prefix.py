@@ -20,23 +20,43 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.agent.article_contract import (               # noqa: E402
+    ENTITY_POLARITY_CODES,
+    EVENT_KIND_CODES,
+    GROUP_CODES as CONTRACT_GROUP_CODES,
+    HORIZON_CODES,
+    IM_MIN_CHARS,
+    K_MAX,
+    K_MIN,
+    MIN_CITATION_CHARS,
+    QF_MAX,
+    QF_METRIC_CODES,
+    ROLE_CODES,
+    SENTIMENT_CODES,
+    TIME_CODES,
+)
 from src.agent.prefix import (                       # noqa: E402
     PRESET_PATH,
+    WORKER_ROW_ID,
     compare_persona,
     digest,
 )
+from src.core.config import resolve_asset             # noqa: E402
 from src.core.stdio import force_utf8_stdio          # noqa: E402
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-ENTITIES_JSON = PROJECT_ROOT / "data" / "entities" / "entities.json"
-TAXONOMY_JSON = PROJECT_ROOT / "data" / "entities" / "taxonomy.json"
+_INIT_ENTITIES_JSON = PROJECT_ROOT / "data" / "entities" / "entities.json"
+_INIT_TAXONOMY_JSON = PROJECT_ROOT / "data" / "entities" / "taxonomy.json"
+ENTITIES_JSON = _INIT_ENTITIES_JSON
+TAXONOMY_JSON = _INIT_TAXONOMY_JSON
 OUT_DIR = PROJECT_ROOT / "data" / "prefix"
 
 # Nhóm đóng: liệt kê được toàn bộ nên đưa hết vào prefix, model không phải đoán.
@@ -46,21 +66,68 @@ CLOSED_TYPES = [
 ]
 FUND_TYPES = ["ETF", "SECURITY_OTHER"]
 
-# Mã nhóm model phát ra. Mỗi mã ứng với một thuật toán tra cứu riêng ở expander,
-# đó là lý do tách nhóm chứ không phải để phân loại cho đẹp.
-GROUP_CODES = [
-    ("TIC", "mã chứng khoán 3 ký tự in hoa xuất hiện nguyên dạng", "HPG, VND, FPT"),
-    ("COM", "tên doanh nghiệp hoặc thương hiệu, kể cả thương hiệu con", "Hòa Phát, Bách Hóa Xanh, VinFast"),
-    ("PER", "tên người, thường là lãnh đạo doanh nghiệp hoặc quan chức", "ông Trần Đình Long, bà Nguyễn Thị Phương Thảo"),
-    ("FND", "quỹ đầu tư hoặc chứng chỉ quỹ ETF", "Diamond ETF, VFMVN30"),
-    ("IDX", "chỉ số thị trường", "VN-Index, VN30"),
-    ("EXC", "sở giao dịch", "HOSE, HNX, UPCoM"),
-    ("IND", "ngành hoặc nhóm ngành kinh tế", "thép, ngân hàng, bất động sản, đường sắt"),
-    ("GEO", "quốc gia hoặc khu vực địa chính trị", "Mỹ, Trung Quốc, EU"),
-    ("THM", "chủ đề vĩ mô", "lãi suất, tỷ giá, đầu tư công, thuế quan"),
-    ("AST", "loại tài sản hoặc hàng hóa", "vàng, dầu thô, trái phiếu, HRC"),
-    ("INS", "định chế hoặc cơ quan quản lý", "NHNN, Fed, Bộ Tài chính"),
+_GROUP_META: dict[str, tuple[str, str]] = {
+    "TIC": ("mã chứng khoán 3 ký tự in hoa xuất hiện nguyên dạng", "HPG, VND, FPT"),
+    "COM": ("tên doanh nghiệp hoặc thương hiệu, kể cả thương hiệu con", "Hòa Phát, Bách Hóa Xanh, VinFast"),
+    "PER": ("tên người, thường là lãnh đạo doanh nghiệp hoặc quan chức", "ông Trần Đình Long, bà Nguyễn Thị Phương Thảo"),
+    "FND": ("quỹ đầu tư hoặc chứng chỉ quỹ ETF", "Diamond ETF, VFMVN30"),
+    "IDX": ("chỉ số thị trường", "VN-Index, VN30"),
+    "EXC": ("sở giao dịch", "HOSE, HNX, UPCoM"),
+    "IND": ("ngành hoặc nhóm ngành kinh tế", "thép, ngân hàng, bất động sản, đường sắt"),
+    "GEO": ("quốc gia hoặc khu vực địa chính trị", "Mỹ, Trung Quốc, EU"),
+    "THM": ("chủ đề vĩ mô", "lãi suất, tỷ giá, đầu tư công, thuế quan"),
+    "AST": ("loại tài sản hoặc hàng hóa", "vàng, dầu thô, trái phiếu, HRC"),
+    "INS": ("định chế hoặc cơ quan quản lý", "NHNN, Fed, Bộ Tài chính"),
+}
+
+# Mã nhóm model phát ra, suy xuất trực tiếp từ hợp đồng article_contract.GROUP_CODES.
+GROUP_CODES: list[tuple[str, str, str]] = [
+    (code, _GROUP_META[code][0], _GROUP_META[code][1])
+    for code in CONTRACT_GROUP_CODES
 ]
+
+_EVENT_KIND_DESC: dict[str, str] = {
+    "EARN": "kết quả kinh doanh, doanh thu, lợi nhuận, biên lợi nhuận quý/năm",
+    "DIV_CAP": "cổ tức tiền mặt/cổ phiếu, phát hành tăng vốn, mua lại cổ phiếu quỹ",
+    "MA_OWN": "M&A, mua bán cổ phần lớn, thoái vốn, thay đổi tỷ lệ sở hữu cổ đông lớn",
+    "OPS_PROJ": "dự án đầu tư, mở rộng nhà máy, trúng thầu, ký hợp đồng thương mại",
+    "DEBT_CRED": "trái phiếu doanh nghiệp, vay nợ, tái cấu trúc nợ, xếp hạng tín nhiệm",
+    "REG_LEGAL": "quy định pháp lý, thanh tra, xử phạt thuế/hành chính, tranh chấp tố tụng",
+    "MGMT_GOV": "nhân sự cấp cao (HĐQT/TGĐ), nghị quyết ĐHCĐ, báo cáo quản trị",
+    "MACRO_POL": "chính sách tiền tệ/tài khóa, lãi suất điều hành, tỷ giá, thuế quan, vĩ mô",
+    "ANALYST_REC": "báo cáo phân tích CTCK, khuyến nghị, định giá mục tiêu",
+    "MKT_FLOW": "diễn biến phiên giao dịch, dòng tiền khối ngoại/tự doanh, thanh khoản",
+    "PR_CSR": "truyền thông thương hiệu, giải thưởng, lễ kỷ niệm, tài trợ/an sinh xã hội",
+    "OTHER": "sự kiện tài chính khác không thuộc 11 nhóm trên",
+}
+
+_HORIZON_DESC: dict[str, str] = {
+    "act": "sự kiện hoặc số liệu đã diễn ra, đã công bố chính thức",
+    "gui": "kế hoạch, dự báo, mục tiêu hoặc định hướng tương lai",
+    "rec": "diễn biến lặp lại định kỳ hoặc tổng hợp khuyến nghị/nhận định",
+}
+
+_QF_METRIC_DESC: dict[str, str] = {
+    "REV": "doanh thu thuần hoặc tổng doanh thu",
+    "NPAT": "lợi nhuận sau thuế (LNST)",
+    "PBT": "lợi nhuận trước thuế (LNTT)",
+    "EPS": "thu nhập trên mỗi cổ phiếu",
+    "MARGIN": "biên lợi nhuận gộp hoặc biên ròng",
+    "DIV_CASH": "cổ tức tiền mặt (tỷ lệ % hoặc đồng/cp)",
+    "DIV_STOCK": "cổ tức bằng cổ phiếu hoặc thưởng cổ phiếu",
+    "ISSUE_VOL": "khối lượng hoặc giá trị phát hành thêm",
+    "STAKE_TX": "tỷ lệ hoặc khối lượng giao dịch cổ phần/cổ đông lớn",
+    "CAPEX_VAL": "giá trị đầu tư dự án, gói thầu hoặc hợp đồng",
+    "BOND_VAL": "giá trị phát hành, mua lại hoặc dư nợ trái phiếu",
+    "TARGET_PX": "giá mục tiêu hoặc định giá cổ phiếu",
+    "MACRO_RATE": "lãi suất, tỷ giá, CPI, GDP hoặc thuế suất vĩ mô",
+}
+
+
+def _entities_path() -> Path:
+    if Path(ENTITIES_JSON) != _INIT_ENTITIES_JSON:
+        return Path(ENTITIES_JSON)
+    return resolve_asset("entities/entities.json")
 
 
 def load_catalog() -> list[dict]:
@@ -72,9 +139,10 @@ def load_catalog() -> list[dict]:
     Raises:
         FileNotFoundError: Khi tệp danh mục không tồn tại.
     """
-    if not ENTITIES_JSON.exists():
-        raise FileNotFoundError(f"Thiếu danh mục thực thể: {ENTITIES_JSON}")
-    with open(ENTITIES_JSON, encoding="utf-8") as f:
+    entities_file = _entities_path()
+    if not entities_file.exists():
+        raise FileNotFoundError(f"Thiếu danh mục thực thể: {entities_file}")
+    with open(entities_file, encoding="utf-8") as f:
         return (json.load(f) or {}).get("entities", [])
 
 
@@ -197,33 +265,71 @@ def build(items: list[dict], *, with_tickers: bool = False) -> str:
     add("`i` là chỉ số cục bộ của bài trong lô. `p` là mảng các đoạn văn nguyên văn đã được")
     add("chắt lọc sẵn, giữ nguyên thứ tự gốc trong bài.")
     add("")
+    roles_pipe = "|".join(ROLE_CODES)
+    pol_pipe = "|".join(ENTITY_POLARITY_CODES)
+    sn_pipe = "|".join(SENTIMENT_CODES)
+    ts_pipe = "|".join(TIME_CODES)
+    hz_pipe = "|".join(HORIZON_CODES)
+
     add("## Định dạng kết quả trả về")
     add("")
     add("Trả về một mảng JSON, mỗi bài một phần tử, **đúng thứ tự `i` tăng dần**:")
     add("")
     add("```json")
-    add('[{"i":0,"e":[["<chuỗi nguyên văn>","<MÃ NHÓM>"]],"s":"<tóm tắt 1-3 câu>",')
-    add(' "k":["<luận điểm 1>","<luận điểm 2>"],"im":"<hàm ý thị trường>",')
-    add(' "sn":"pos|neg|neu","ts":"urg|today|week|month|arch","c":[0,2]}]')
+    add(f'[{{"i":0,"e":[["<chuỗi nguyên văn>","<MÃ NHÓM>","{roles_pipe}","{pol_pipe}"]],')
+    add(' "s":"<tóm tắt 1-3 câu>","k":["<luận điểm 1>","<luận điểm 2>"],')
+    add(f' "im":"<hàm ý thị trường>","sn":"{sn_pipe}","ts":"{ts_pipe}","c":[0,2],')
+    add(f' "ek":"<MÃ SỰ KIỆN>","hz":"{hz_pipe}","qf":[[0,"<CHỈ TIÊU>","<số nguyên văn>","<biến động>"]]}}]')
     add("```")
     add("")
     add("| Khoá | Nội dung | Ràng buộc |")
     add("| --- | --- | --- |")
     add("| `i` | chỉ số bài, chép đúng từ packet | bắt buộc |")
-    add("| `e` | mảng cặp `[chuỗi nguyên văn, mã nhóm]` | chuỗi phải là **chuỗi con nguyên văn** của tiêu đề hoặc của một đoạn `p`; riêng nhóm `IND` phát đúng tên ngành chuẩn. Mảng rỗng hợp lệ |")
+    add(f"| `e` | mảng 4-tuple `[chuỗi nguyên văn, mã nhóm, vai trò ({roles_pipe}), sắc thái ({pol_pipe})]` (tương thích 2-tuple `[chuỗi nguyên văn, mã nhóm]`) | chuỗi phải là **chuỗi con nguyên văn** của tiêu đề hoặc đoạn `p`; riêng `IND` phát đúng tên ngành chuẩn; `P` = chủ thể chính, `M` = được nhắc tới; `+`/`-`/`0` = tích cực/tiêu cực/trung tính với chính thực thể đó. Mảng rỗng hợp lệ |")
     add("| `s` | tóm tắt 1 đến 3 câu hoàn chỉnh, tiếng Việt có dấu | bắt buộc |")
-    add("| `k` | mảng đúng 2 đến 4 luận điểm, **diễn giải bằng lời của bạn** | không chép nguyên văn đoạn gốc; không phát một chuỗi đơn |")
-    add("| `im` | hàm ý với doanh thu, lợi nhuận, dòng tiền hoặc thị giá, tiếng Việt có dấu | tối thiểu 40 ký tự |")
+    add(f"| `k` | mảng đúng {K_MIN} đến {K_MAX} luận điểm, **diễn giải bằng lời của bạn** | không chép nguyên văn đoạn gốc; không phát một chuỗi đơn |")
+    add(f"| `im` | hàm ý với doanh thu, lợi nhuận, dòng tiền hoặc thị giá, tiếng Việt có dấu | tối thiểu {IM_MIN_CHARS} ký tự |")
     add("| `sn` | `pos` tích cực, `neg` tiêu cực, `neu` trung tính | đúng 1 trong 3 |")
     add("| `ts` | `urg` khẩn, `today` trong ngày, `week` trong tuần, `month` trong tháng, `arch` lưu trữ | đúng 1 trong 5 |")
-    add("| `c` | **chỉ số** các đoạn `p` dùng làm chứng cứ, đếm từ 0, ví dụ `[0,2]` | 2 đến 4 số nguyên khác nhau, xếp tăng dần, mỗi số trỏ vào một đoạn có từ 20 ký tự trở lên; bài chỉ có một đoạn đủ dài thì ghi 1 số; không chép nội dung đoạn |")
+    add(f"| `c` | **chỉ số** các đoạn `p` dùng làm chứng cứ, đếm từ 0, ví dụ `[0,2]` | 2 đến 4 số nguyên khác nhau, xếp tăng dần, mỗi số trỏ vào một đoạn có từ {MIN_CITATION_CHARS} ký tự trở lên; bài chỉ có một đoạn đủ dài thì ghi 1 số; không chép nội dung đoạn |")
+    add(f"| `ek` | mã loại sự kiện (tùy chọn, khuyến khích phát khi nhận diện được sự kiện rõ ràng) | đúng 1 trong {len(EVENT_KIND_CODES)} mã `EVENT_KIND_CODES` bên dưới |")
+    add(f"| `hz` | chân trời thời gian của sự kiện (tùy chọn) | đúng 1 trong `{hz_pipe}` |")
+    add(f"| `qf` | mảng các con số định lượng trọng yếu `[p_idx, chỉ_tiêu, chuỗi_số_nguyên_văn, biến_động]` (tùy chọn) | tối đa {QF_MAX} mục; `p_idx = -1` nếu lấy từ tiêu đề `t`, hoặc `0..N` nếu lấy từ `p[p_idx]`; `chuỗi_số_nguyên_văn` phải là **chuỗi con nguyên văn** của đúng đoạn đó; `biến_động` là chuỗi mô tả biến động hoặc `\"\"` |")
     add("")
-    add("Mọi khoá trong bảng đều bắt buộc, không có khoá nào khác. Giá trị ngoài danh sách")
-    add("cho phép bị từ chối và bài đó phải làm lại. Không có giá trị mặc định thay cho bạn.")
+    add("Tám khoá `i, e, s, k, im, sn, ts, c` là **bắt buộc**; ba khoá `ek, hz, qf` là **tùy chọn** theo chuẩn ADR 0024")
+    add("(khuyến khích phát khi bài có sự kiện hoặc số liệu tài chính cụ thể). Không phát khoá nào ngoài 11 khoá này.")
+    add("Giá trị ngoài danh sách cho phép bị từ chối và bài đó phải làm lại. Không có giá trị mặc định thay cho bạn.")
     add("")
     add("Không phát `article_id`, không chép lại tiêu đề, không sinh metadata, không sinh")
     add("`categories`, không tự chấm điểm chất lượng. Hệ thống bên ngoài bù toàn bộ phần đó")
     add("với chi phí bằng không. Mỗi trường bạn phát thừa đều là tiền.")
+    add("")
+    add("## Phân loại sự kiện, chân trời và chỉ tiêu định lượng (ADR 0024)")
+    add("")
+    add("### Mã loại sự kiện (`ek`)")
+    add("")
+    add("| Mã | Ý nghĩa |")
+    add("| --- | --- |")
+    for code in EVENT_KIND_CODES:
+        add(f"| `{code}` | {_EVENT_KIND_DESC[code]} |")
+    add("")
+    add("Lưu ý: bài viết chỉ mang tính quảng bá thương hiệu, tài trợ từ thiện hoặc trao giải thưởng không kèm số liệu tài chính phải gán `ek = \"PR_CSR\"`.")
+    add("")
+    add("### Chân trời thời gian (`hz`)")
+    add("")
+    add("| Mã | Ý nghĩa |")
+    add("| --- | --- |")
+    for code in HORIZON_CODES:
+        add(f"| `{code}` | {_HORIZON_DESC[code]} |")
+    add("")
+    add("### Chỉ tiêu định lượng (`qf`)")
+    add("")
+    add("Mỗi phần tử có dạng `[p_idx, METRIC, span, delta]`: đặt `p_idx = -1` khi `span` nằm ở tiêu đề `t`, đặt `p_idx = 0..N` khi `span` nằm ở `p[p_idx]`.")
+    add("")
+    add("| Mã chỉ tiêu | Ý nghĩa |")
+    add("| --- | --- |")
+    for code in QF_METRIC_CODES:
+        add(f"| `{code}` | {_QF_METRIC_DESC[code]} |")
     add("")
     add("## Mười một mã nhóm thực thể")
     add("")
@@ -299,19 +405,20 @@ def build(items: list[dict], *, with_tickers: bool = False) -> str:
     add("Kết quả ra:")
     add("")
     add("```json")
-    add('[{"i":0,"e":[["Hòa Phát","COM"],["HRC","AST"],["thuế chống bán phá giá","THM"],')
-    add('  ["ông Trần Đình Long","PER"],["Vận tải đường bộ & đường sắt","IND"]],')
+    add('[{"i":0,"e":[["Hòa Phát","COM","P","+"],["HRC","AST","P","+"],["thuế chống bán phá giá","THM","M","+"],')
+    add('  ["ông Trần Đình Long","PER","M","0"],["Vận tải đường bộ & đường sắt","IND","M","0"]],')
     add('  "s":"Hòa Phát đạt lợi nhuận sau thuế 3.200 tỷ đồng trong quý 3, tăng 25% so với cùng kỳ nhờ sản lượng HRC và biên lợi nhuận cải thiện.",')
     add('  "k":["Biên lợi nhuận gộp mở rộng lên 14,1% nhờ giá bán nội địa được thuế tự vệ hỗ trợ",')
     add('       "Sản lượng HRC tăng 32% cho thấy nhu cầu nội địa phục hồi"],')
     add('  "im":"Kết quả vượt kỳ vọng củng cố định giá ngắn hạn; cần theo dõi giá HRC quý 4 và tiến độ áp thuế chính thức.",')
-    add('  "sn":"pos","ts":"today","c":[0,1]},')
-    add(' {"i":1,"e":[["VND","TIC"]],')
+    add('  "sn":"pos","ts":"today","c":[0,1],"ek":"EARN","hz":"act",')
+    add('  "qf":[[-1,"NPAT","tăng 25%","+25%"],[0,"NPAT","3.200 tỷ đồng","+25%"],[1,"MARGIN","14,1%",""]]},')
+    add(' {"i":1,"e":[["VND","TIC","P","0"]],')
     add('  "s":"VNDirect công bố báo cáo quản trị định kỳ 6 tháng, không có thay đổi nhân sự cấp cao.",')
     add('  "k":["Báo cáo mang tính tuân thủ nghĩa vụ công bố thông tin định kỳ",')
     add('       "Không có thay đổi nhân sự cấp cao nên không phát sinh rủi ro điều hành"],')
     add('  "im":"Không có tác động tới định giá; giá trị chủ yếu nằm ở hồ sơ tuân thủ của doanh nghiệp.",')
-    add('  "sn":"neu","ts":"arch","c":[0]}]')
+    add('  "sn":"neu","ts":"arch","c":[0],"ek":"MGMT_GOV","hz":"act"}]')
     add("```")
     add("")
     add("Lưu ý trong ví dụ: ngành `Vận tải đường bộ & đường sắt` **không** xuất hiện nguyên")
@@ -370,6 +477,80 @@ def check_preset(content: str, preset: Path) -> bool:
     return False
 
 
+def sync_preset(content: str, preset: Path, *, row_id: str = WORKER_ROW_ID) -> bool:
+    """Cập nhật khối `persona: |` của subagent trong tệp preset mà giữ nguyên cấu trúc còn lại.
+
+    Args:
+        content: Nội dung prefix chuẩn vừa sinh.
+        preset: Đường dẫn tới tệp `agent.cordis.yml`.
+        row_id: Mã định danh row subagent mục tiêu.
+
+    Returns:
+        True khi cập nhật thành công và `compare_persona` xác nhận khớp.
+
+    Raises:
+        FileNotFoundError: Khi tệp preset không tồn tại.
+        ValueError: Khi không tìm thấy row mục tiêu hoặc khóa `persona: |`.
+        RuntimeError: Khi kết quả sau khi ghi không vượt qua `compare_persona`.
+    """
+    if not preset.exists():
+        raise FileNotFoundError(f"Không tìm thấy tệp preset: {preset}")
+
+    raw_bytes = preset.read_bytes()
+    eol = "\r\n" if b"\r\n" in raw_bytes else "\n"
+    text = raw_bytes.decode("utf-8")
+    lines = text.splitlines()
+
+    row_pattern = re.compile(rf"^\s*-\s*id:\s*{re.escape(row_id)}\b")
+    next_row_pattern = re.compile(r"^\s*-\s*id:\s*\S+")
+    persona_pattern = re.compile(r"^(\s*)persona:\s*\|\s*(?:#.*)?$")
+
+    row_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if row_pattern.match(line):
+            row_idx = idx
+            break
+    if row_idx is None:
+        raise ValueError(f"Không tìm thấy row `- id: {row_id}` trong {preset}")
+
+    persona_idx: int | None = None
+    base_indent = 0
+    for idx in range(row_idx + 1, len(lines)):
+        if next_row_pattern.match(lines[idx]):
+            break
+        match = persona_pattern.match(lines[idx])
+        if match:
+            persona_idx = idx
+            base_indent = len(match.group(1))
+            break
+    if persona_idx is None:
+        raise ValueError(f"Không tìm thấy khóa `persona: |` dưới row `{row_id}` trong {preset}")
+
+    end_idx = len(lines)
+    for idx in range(persona_idx + 1, len(lines)):
+        line = lines[idx]
+        if line.strip() == "":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= base_indent:
+            end_idx = idx
+            break
+
+    body_indent = " " * (base_indent + 2)
+    indented_body = [
+        f"{body_indent}{line}" if line else ""
+        for line in content.strip().splitlines()
+    ]
+    new_lines = lines[: persona_idx + 1] + indented_body + lines[end_idx:]
+    trailing = eol if text.endswith(("\n", "\r")) else ""
+    preset.write_bytes((eol.join(new_lines) + trailing).encode("utf-8"))
+
+    ok, detail = compare_persona(content, preset)
+    if not ok:
+        raise RuntimeError(f"Đồng bộ preset thất bại sau khi ghi: {detail}")
+    return True
+
+
 def main(argv=None) -> int:
     """Chạy giao diện dòng lệnh sinh prefix.
 
@@ -380,7 +561,7 @@ def main(argv=None) -> int:
         Mã thoát 0 khi sinh thành công, 1 khi chế độ kiểm phát hiện lệch.
     """
     ap = argparse.ArgumentParser(description="Sinh prefix tĩnh cho worker từ catalog")
-    ap.add_argument("--out", default=str(OUT_DIR / "ARTICLE_SYSTEM_CORE.md"),
+    ap.add_argument("--out", default=None,
                     help="Đường dẫn tệp prefix đầu ra")
     ap.add_argument("--preset", default=str(PRESET_PATH),
                     help="Đường dẫn preset chứa persona của worker")
@@ -388,13 +569,20 @@ def main(argv=None) -> int:
                     help="Kiểm tệp còn khớp catalog VÀ persona còn khớp tệp, không ghi đè")
     ap.add_argument("--check-preset", action="store_true",
                     help="Chỉ kiểm persona trong preset còn khớp tệp prefix trên đĩa")
+    ap.add_argument("--sync-preset", action="store_true",
+                    help="Đồng bộ trực tiếp khối persona trong tệp preset sau khi sinh prefix")
     ap.add_argument("--with-tickers", action="store_true",
                     help="Nạp thêm danh mục mã chứng khoán vào prefix (biến thể thí "
                          "nghiệm, xem plan §13). Biến thể được ghi vào tệp mô tả nên "
                          "chế độ kiểm tự dựng lại đúng biến thể ấy")
     args = ap.parse_args(argv)
 
-    out_path = Path(args.out)
+    if args.out is not None:
+        out_path = Path(args.out)
+    elif args.check or args.check_preset:
+        out_path = resolve_asset("prefix/ARTICLE_SYSTEM_CORE.md")
+    else:
+        out_path = OUT_DIR / "ARTICLE_SYSTEM_CORE.md"
     preset_path = Path(args.preset)
     meta_path = out_path.with_suffix(".meta.json")
 
@@ -444,7 +632,7 @@ def main(argv=None) -> int:
         "fund_lines": len(digest_lines(items, FUND_TYPES)),
         "ticker_lines": len(tickers),
         "variants": {"tickers": bool(tickers)},
-        "source": str(ENTITIES_JSON),
+        "source": str(_entities_path()),
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -456,8 +644,12 @@ def main(argv=None) -> int:
         base = len(build(items, with_tickers=False)) // 3
         print(f"   biến thể digest mã chứng khoán: +{approx_tokens - base:,} token mỗi "
               f"lượt gọi, trúng bộ nhớ đệm từ lượt thứ hai")
-    print(f"   Dán nội dung tệp này vào `persona` của row `tool-subagent-article`,")
-    print(f"   rồi kiểm lại bằng `build_article_prefix.py --check` trước mỗi đợt.")
+    if args.sync_preset:
+        sync_preset(content, preset_path)
+        print(f"✅ Đã đồng bộ persona vào preset: {preset_path}")
+    else:
+        print(f"   Dán nội dung tệp này vào `persona` của row `tool-subagent-article`,")
+        print(f"   rồi kiểm lại bằng `build_article_prefix.py --check` trước mỗi đợt.")
     return 0
 
 

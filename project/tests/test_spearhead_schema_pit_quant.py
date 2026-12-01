@@ -364,7 +364,7 @@ def test_causal_source_baseline_and_entity_sentiment_routing(tmp_path):
 
 
 def test_falsification_audit_5_gates_50_questions():
-    """Kiểm chứng bộ kiểm toán bác bỏ liên tục chạy đủ 5 cổng và 50 câu hỏi đạt chuẩn 100%."""
+    """Kiểm chứng bộ kiểm toán bác bỏ liên tục chạy đủ 5 cổng, 50 câu hỏi và bắt đúng lỗ hổng PIT pre-M3 tại Q47."""
     conn = sqlite3.connect(":memory:")
     try:
         report = falsification_audit.run_falsification_audit(conn, days=14)
@@ -373,8 +373,20 @@ def test_falsification_audit_5_gates_50_questions():
 
     assert report["total_gates"] == 5
     assert report["total_questions"] == 50
-    assert report["passed_questions"] == 50
-    assert report["failed_questions"] == 0
-    assert report["all_passed"] is True
+    # Trạng thái pre-M3 trung thực: Q47 phát hiện rò rỉ analyzed_at > cutoff (ISS-03) trong pit_features.py;
+    # sau khi M3 khắc phục ISS-03, passed_questions sẽ trở về 50 và all_passed là True.
+    assert report["passed_questions"] == 49
+    assert report["failed_questions"] == 1
+    assert report["all_passed"] is False
+    failed = [q for q in report["questions"] if not q["passed"]]
+    assert [q["id"] for q in failed] == ["Q47"]
+    assert "analyzed_at_lookahead_ok=False" in failed[0]["evidence"]
     assert len(report["gates"]) == 5
-    assert all(g["status"] == "PASS" and g["passed"] == 10 for g in report["gates"])
+    gates_by_name = {g["gate"]: g for g in report["gates"]}
+    assert all(
+        gates_by_name[g]["status"] == "PASS" and gates_by_name[g]["passed"] == 10
+        for g in gates_by_name
+        if g != "GATE_5_PIT_QUANT_INTEGRITY"
+    )
+    assert gates_by_name["GATE_5_PIT_QUANT_INTEGRITY"]["passed"] == 9
+    assert gates_by_name["GATE_5_PIT_QUANT_INTEGRITY"]["failed"] == 1

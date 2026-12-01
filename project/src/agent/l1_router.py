@@ -109,8 +109,12 @@ def write_l1_packet(packet: dict, base_dir: str = "data/agent_tasks/l1") -> str:
     Returns:
         Đường dẫn tương đối tới tệp task packet đã ghi.
     """
-    os.makedirs(base_dir, exist_ok=True)
-    target_path = os.path.join(base_dir, f"{packet['article_id']}.task.json")
+    from src.core.config import resolve_data_path
+
+    raw_base = str(base_dir).replace("\\", "/")
+    resolved_base = str(resolve_data_path(base_dir)) if raw_base.startswith("data/") or raw_base == "data" else str(base_dir)
+    os.makedirs(resolved_base, exist_ok=True)
+    target_path = os.path.join(resolved_base, f"{packet['article_id']}.task.json")
     final_path, _ = safe_json_dump(packet, target_path, indent=2)
     return to_project_relative(final_path)
 

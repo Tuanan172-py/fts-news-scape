@@ -107,7 +107,7 @@ if result is not None:
     # Vượt qua kiểm định schema, an toàn để nạp Database hoặc ghi file
     print(result.summary)
     print(result.sentiment)
-    print(result.materiality_score)
+    print(result.implication)
 else:
     # Thất bại (sai cấu trúc, vi phạm enum hoặc timeout) -> Kích hoạt fallback
     print("Yêu cầu không hợp lệ, kích hoạt fallback sang Gemini...")

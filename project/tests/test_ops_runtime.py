@@ -355,6 +355,14 @@ from src.ops.wave_flow import WaveSpec, WaveSteps
 from src.ops import dbos_flow
 from dbos import DBOS
 
+delivered = []
+
+def fake_executor(cmd, **kw):
+    from src.ops.procrun import StepResult
+    if any("write_user_output.py" in str(c) for c in cmd):
+        delivered.append(str(cmd[-1]))
+    return StepResult(0, "ok", 0.01, "ok", Path("x"))
+
 class Steps(WaveSteps):
     def preflight(self, spec): return True, "", False
     def prepare(self, spec): return 3
@@ -368,7 +376,7 @@ class Steps(WaveSteps):
 cfg = load_config()
 paths = resolve_paths(Path({data!r}))
 store = OpsStore(paths.ops_db)
-steps = Steps(store, cfg, paths, db_probe=lambda: (True, ""))
+steps = Steps(store, cfg, paths, executor=fake_executor, db_probe=lambda: (True, ""))
 dbos_flow.init_dbos(paths)
 dbos_flow.bind(steps, cfg)
 DBOS.launch()
@@ -376,14 +384,14 @@ spec = WaveSpec("W7", "2026-10-01", "T1", "L1")
 store.upsert_wave("W7", status="SENSED", workflow_id=spec.workflow_id)
 wid = dbos_flow.start_wave(spec)
 res = DBOS.retrieve_workflow(wid).get_result()
-out = {{"result": res, "status": store.wave("W7")["status"]}}
+out = {{"result": res, "status": store.wave("W7")["status"], "delivered": list(delivered)}}
 
 # B7: step ném lỗi thì workflow chốt FAILED thay vì để đợt kẹt ở trạng thái đang chạy.
 class Broken(Steps):
     def analyze(self, spec, round_no):
         raise RuntimeError("runner nổ")
 
-dbos_flow.bind(Broken(store, cfg, paths, db_probe=lambda: (True, "")), cfg)
+dbos_flow.bind(Broken(store, cfg, paths, executor=fake_executor, db_probe=lambda: (True, "")), cfg)
 spec2 = WaveSpec("W8", "2026-10-01", "T1", "L1")
 store.upsert_wave("W8", status="SENSED", workflow_id=spec2.workflow_id)
 res2 = DBOS.retrieve_workflow(dbos_flow.start_wave(spec2)).get_result()
@@ -395,17 +403,27 @@ DBOS.destroy()
 
 
 def test_dbos_workflow_runs_through_and_b7_step_error_fails_wave(tmp_path):
+    import os
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
     script = tmp_path / "run_dbos.py"
-    script.write_text(DBOS_SCRIPT.format(root=str(PROJECT_ROOT), data=str(tmp_path / "data")),
+    script.write_text(DBOS_SCRIPT.format(root=str(PROJECT_ROOT), data=str(data_dir)),
                       encoding="utf-8")
+    env = os.environ.copy()
+    env["MONOCLE_DATA_DIR"] = str(data_dir)
+    env["MONOCLE_DB_PATH"] = str(data_dir / "monocle.db")
+    env["MONOCLE_HARNESS_DB"] = str(data_dir / "harness.db")
+    env["MONOCLE_ALLOW_SYNCED_DB"] = "1"
     proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
-                          encoding="utf-8", timeout=120, cwd=str(tmp_path))
+                          encoding="utf-8", timeout=30, cwd=str(tmp_path), env=env)
     assert proc.returncode == 0, proc.stderr[-2000:]
     import json as _json
 
     last = _json.loads(proc.stdout.strip().splitlines()[-1])
     assert last["result"] == "DONE" and last["status"] == "DONE"
     assert last["broken_result"] == "FAILED" and last["broken_status"] == "FAILED"
+    assert last["delivered"] == ["2026-10-01"]
 
 
 def test_failed_wave_sets_cooldown_and_done_does_not(env):

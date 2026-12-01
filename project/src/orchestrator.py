@@ -201,7 +201,10 @@ class Orchestrator:
             return
         out_dir = exp.get("dir", "data/exports")
         try:
-            out = Path(resolve_project_path(out_dir)) / f"articles-{datetime.now(VN_TZ):%Y-%m-%d}.csv"
+            from src.core.config import resolve_data_path
+            raw_out = str(out_dir).replace("\\", "/")
+            base_out = resolve_data_path(out_dir) if (raw_out.startswith("data/") or raw_out == "data") else Path(resolve_project_path(out_dir))
+            out = base_out / f"articles-{datetime.now(VN_TZ):%Y-%m-%d}.csv"
             _, n = export_csv(
                 db_path=self.settings["database"]["path"], today=True, out=str(out)
             )

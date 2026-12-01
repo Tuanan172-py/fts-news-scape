@@ -1,7 +1,7 @@
 {
-  "hash": "b7cd7e93820adc5e",
-  "chars": 19643,
-  "approx_tokens": 6547,
+  "hash": "665e8aa550797398",
+  "chars": 23302,
+  "approx_tokens": 7767,
   "entities_total": 1262,
   "closed_group_lines": 130,
   "fund_lines": 39,
@@ -9,5 +9,5 @@
   "variants": {
     "tickers": false
   },
-  "source": "C:\\Users\\anpt\\OneDrive - fpts.com.vn\\FRA_DataIngestion - news-scape\\project\\data\\entities\\entities.json"
+  "source": "C:\\data\\news-scape\\entities\\entities.json"
 }

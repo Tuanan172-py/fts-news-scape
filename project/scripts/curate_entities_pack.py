@@ -21,15 +21,19 @@ from src.agent.entities import (  # noqa: E402
     load_registry,
     strip_legal_affixes,
 )
+from src.core.config import get_data_paths, resolve_data_path  # noqa: E402
 from src.core.staging import safe_json_dump  # noqa: E402
 from src.core.stdio import force_utf8_stdio  # noqa: E402
 from src.db.preflight import resolve_db_path  # noqa: E402
 
 force_utf8_stdio()
 
-DEFAULT_MENTIONS_DIR = PROJECT_ROOT / "data" / "article_mentions"
-DEFAULT_PROPOSALS_OUT = PROJECT_ROOT / "data" / "proposals" / "entity_catalog_candidates.json"
-DEFAULT_TASK_OUT = PROJECT_ROOT / "data" / "agent_tasks" / "curator" / "curator_batch.task.json"
+_INIT_MENTIONS_DIR = PROJECT_ROOT / "data" / "article_mentions"
+_INIT_PROPOSALS_OUT = PROJECT_ROOT / "data" / "proposals" / "entity_catalog_candidates.json"
+_INIT_TASK_OUT = PROJECT_ROOT / "data" / "agent_tasks" / "curator" / "curator_batch.task.json"
+DEFAULT_MENTIONS_DIR = _INIT_MENTIONS_DIR
+DEFAULT_PROPOSALS_OUT = _INIT_PROPOSALS_OUT
+DEFAULT_TASK_OUT = _INIT_TASK_OUT
 
 _GROUP_TO_TYPE_AND_SHEET: dict[str, tuple[str, str, str]] = {
     "TIC": ("TICKER", "TICKER", "Securities"),
@@ -222,21 +226,37 @@ def main(argv: list[str] | None = None) -> int:
     """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--db", help="Đường dẫn monocle.db; mặc định tự phân giải")
-    ap.add_argument("--mentions-dir", default=str(DEFAULT_MENTIONS_DIR),
+    ap.add_argument("--mentions-dir", default=None,
                     help="Thư mục chứa *.mentions.json")
     ap.add_argument("--min-freq", type=int, default=3,
                     help="Tần suất xuất hiện tối thiểu để đưa vào danh sách đề xuất")
     ap.add_argument("--limit", type=int, default=50,
                     help="Số lượng ứng viên tối đa")
-    ap.add_argument("--out", default=str(DEFAULT_PROPOSALS_OUT),
+    ap.add_argument("--out", default=None,
                     help="Đường dẫn tệp đề xuất JSON đầu ra")
-    ap.add_argument("--task-out", default=str(DEFAULT_TASK_OUT),
+    ap.add_argument("--task-out", default=None,
                     help="Đường dẫn tệp task packet cho entity-curator")
     ap.add_argument("--dry-run", action="store_true",
                     help="Chỉ thống kê, không ghi tệp đề xuất ra đĩa")
     ap.add_argument("--json", action="store_true",
                     help="In kết quả dưới dạng JSON")
     args = ap.parse_args(argv)
+
+    dp = get_data_paths()
+    mentions_dir = (
+        Path(args.mentions_dir) if args.mentions_dir
+        else (Path(DEFAULT_MENTIONS_DIR) if Path(DEFAULT_MENTIONS_DIR) != _INIT_MENTIONS_DIR else dp.mentions)
+    )
+    proposals_out = (
+        Path(args.out) if args.out
+        else (Path(DEFAULT_PROPOSALS_OUT) if Path(DEFAULT_PROPOSALS_OUT) != _INIT_PROPOSALS_OUT
+              else dp.proposals / "entity_catalog_candidates.json")
+    )
+    task_out = (
+        Path(args.task_out) if args.task_out
+        else (Path(DEFAULT_TASK_OUT) if Path(DEFAULT_TASK_OUT) != _INIT_TASK_OUT
+              else resolve_data_path("agent_tasks/curator/curator_batch.task.json"))
+    )
 
     try:
         reg = load_registry()
@@ -253,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         candidates = collect_unlisted_candidates(
             conn,
-            Path(args.mentions_dir) if args.mentions_dir else None,
+            mentions_dir,
             reg,
             min_freq=args.min_freq,
             limit=args.limit,
@@ -263,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             conn.close()
 
     if not args.dry_run and candidates:
-        safe_json_dump(candidates, args.out, indent=2)
+        safe_json_dump(candidates, proposals_out, indent=2)
         task_packet = {
             "layer": "ENTITY_CURATOR",
             "min_freq": args.min_freq,
@@ -278,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
                 for c in candidates
             ],
         }
-        safe_json_dump(task_packet, args.task_out, indent=2)
+        safe_json_dump(task_packet, task_out, indent=2)
 
     if args.json:
         print(json.dumps({"count": len(candidates), "candidates": candidates}, ensure_ascii=False))

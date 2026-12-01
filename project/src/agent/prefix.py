@@ -26,12 +26,16 @@ from pathlib import Path
 
 import yaml
 
+from src.core.config import resolve_asset
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PROJECT_ROOT.parent
 
-PREFIX_DIR = PROJECT_ROOT / "data" / "prefix"
+_INIT_PREFIX_DIR = PROJECT_ROOT / "data" / "prefix"
+_INIT_PREFIX_META = _INIT_PREFIX_DIR / "ARTICLE_SYSTEM_CORE.meta.json"
+PREFIX_DIR = _INIT_PREFIX_DIR
 PREFIX_PATH = PREFIX_DIR / "ARTICLE_SYSTEM_CORE.md"
-PREFIX_META = PREFIX_DIR / "ARTICLE_SYSTEM_CORE.meta.json"
+PREFIX_META = _INIT_PREFIX_META
 
 PRESET_PATH = (REPO_ROOT / ".agents" / "dsh" / "presets" / "news-scape-conductor"
                / "agent.cordis.yml")
@@ -74,8 +78,13 @@ def read_meta() -> dict:
     Returns:
         Từ điển mô tả, hoặc từ điển rỗng khi chưa sinh prefix hoặc tệp hỏng.
     """
+    meta_path = (
+        Path(PREFIX_META)
+        if Path(PREFIX_META) != _INIT_PREFIX_META
+        else resolve_asset("prefix/ARTICLE_SYSTEM_CORE.meta.json")
+    )
     try:
-        with open(PREFIX_META, encoding="utf-8") as f:
+        with open(meta_path, encoding="utf-8") as f:
             return json.load(f) or {}
     except (OSError, json.JSONDecodeError):
         return {}

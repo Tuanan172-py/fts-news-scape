@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
 import sys
+import tempfile
+import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -104,31 +107,153 @@ QUESTION_BANK: tuple[dict[str, str], ...] = (
 )
 
 
-def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str, dict[str, Any]]:
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    """Kiểm tra sự tồn tại của một bảng trong kết nối SQLite."""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (name,),
+        ).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+
+
+def _build_memory_audit_store() -> sqlite3.Connection:
+    """Tạo cơ sở dữ liệu `:memory:` dùng đúng lược đồ `ArticleStore` phục vụ kiểm định."""
+    from src.db.store import _SCHEMA
+
+    mem = sqlite3.connect(":memory:")
+    mem.row_factory = sqlite3.Row
+    mem.executescript(_SCHEMA)
+    return mem
+
+
+def _seed_pit_article(
+    conn: sqlite3.Connection,
+    *,
+    aid: str,
+    title: str,
+    source_domain: str,
+    published_at: str,
+    fetched_at: str,
+    analyzed_at: str,
+    entities: list[dict[str, Any]],
+    sentiment: str = "positive",
+    event_kind: str = "EARN",
+) -> None:
+    """Chèn một bài báo mẫu kèm đầu ra L1 và Gold vào cơ sở dữ liệu kiểm định."""
+    conn.execute(
+        "INSERT OR REPLACE INTO articles "
+        "(url, url_title_hash, title, source_domain, published_at, fetched_at, content_text) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"https://{source_domain}/{aid}.html",
+            aid,
+            title,
+            source_domain,
+            published_at,
+            fetched_at,
+            "Nội dung bài viết mẫu đủ dài trên một trăm ký tự phục vụ kiểm định PIT và tín hiệu định lượng.",
+        ),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO l1_outputs "
+        "(article_id, output_json, recognized, agent_provider, model_used, confidence, dod_pass, dod_reasons, created_at, l1_source) "
+        "VALUES (?, ?, 1, 'audit', 'audit', 0.95, 1, '[]', ?, 'agent')",
+        (aid, json.dumps({"entities": entities}, ensure_ascii=False), analyzed_at),
+    )
+    ag_payload = {
+        "summary": "Tóm tắt bài viết mẫu đủ chuẩn kiểm định.",
+        "key_points": ["Luận điểm kiểm định một", "Luận điểm kiểm định hai"],
+        "implication": "Hàm ý thị trường mẫu dài hơn bốn mươi ký tự phục vụ kiểm toán.",
+        "sentiment": sentiment,
+        "time_sensitivity": "today",
+        "event_kind": event_kind,
+        "catalyst_score": 0.85 if event_kind == "EARN" else 0.10,
+        "quant_facts": [],
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO agent_outputs "
+        "(article_id, raw_sha256, work_item_id, output_json, agent_provider, model_used, confidence, dod_pass, dod_reasons, created_at) "
+        "VALUES (?, ?, NULL, ?, 'audit', 'audit', 0.95, 1, '[]', ?)",
+        (aid, f"sha_{aid}", json.dumps(ag_payload, ensure_ascii=False), analyzed_at),
+    )
+
+
+def _evaluate_invariants(
+    conn: sqlite3.Connection | None,
+    days: int,
+    *,
+    strict_db: bool = False,
+    db_error: str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Đánh giá thực nghiệm 50 câu hỏi kiểm chứng bác bỏ trên mã nguồn và cơ sở dữ liệu.
 
     Args:
         conn: Kết nối cơ sở dữ liệu SQLite tùy chọn.
         days: Số ngày cửa sổ kiểm toán trên cơ sở dữ liệu.
+        strict_db: True thì bắt buộc DB thực phải mở được, đủ bảng và có dữ liệu trong cửa sổ.
+        db_error: Thông báo lỗi khi mở kết nối DB thất bại từ CLI.
 
     Returns:
         Từ điển ánh xạ mã câu hỏi `Q01..Q50` sang kết quả kiểm định.
     """
-    from scripts import article_expand, article_pack
+    from scripts import article_expand, article_pack, build_article_prefix
+    from src.agent import article_contract
     from src.agent.distill import MAX_PARAGRAPH_CHARS, distill, split_long_paragraph
+    from src.agent.dod import verify_preconditions
     from src.agent.entities import load_registry
-    from src.agent.intent_resolve import IntentResolver
-    from src.agent.kg_resolver import expand_kg_entities
+    from src.agent.intent_resolve import IntentResolver, ResolvedEntity, reconcile_entities
+    from src.agent.kg_resolver import FinancialKG, expand_kg_entities
     from src.agent.l1_router import check_l1_dod
+    from src.agent.prefix import PRESET_PATH, compare_persona
+    from src.analytics import pit_features, signals
+    from src.core.config import resolve_asset
+    from src.core.models import sha256_hash
+    from src.pipeline import story_cluster
+    from src.pipeline.silver_builder import SilverBuilder
 
     results: dict[str, dict[str, Any]] = {}
 
     def _record(qid: str, passed: bool, evidence: str) -> None:
         results[qid] = {"passed": bool(passed), "evidence": evidence}
 
+    since_iso = (datetime.now(VN_TZ).date() - timedelta(days=max(1, days))).isoformat()
+
     # --- Gate 1 probes (Q01-Q10) ---
     long_pieces = split_long_paragraph("Câu kiểm định độ dài đoạn văn. " * 90)
-    _record("Q01", True, "Cơ chế kiểm chứng SHA-256 tầng đồng hoạt động chuẩn.")
+    h1 = sha256_hash("https://cafef.vn/hpg-q4.html", "HPG lãi lớn quý 4")
+    h2 = sha256_hash("https://cafef.vn/hpg-q4.html", "HPG lãi lớn quý 4")
+    with tempfile.TemporaryDirectory() as td:
+        raw_file = Path(td) / "raw.html"
+        raw_bytes = b"<html><body><p>HPG cong bo ket qua kinh doanh quy 4.</p></body></html>"
+        raw_file.write_bytes(raw_bytes)
+        raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+        ok_valid, errs_valid = verify_preconditions(
+            {"raw_html_path": str(raw_file), "raw_sha256": raw_sha},
+            check_integrity=True,
+        )
+        raw_file.write_bytes(b"<html><body><p>TAMPERED</p></body></html>")
+        ok_tamper, errs_tamper = verify_preconditions(
+            {"raw_html_path": str(raw_file), "raw_sha256": raw_sha},
+            check_integrity=True,
+        )
+        raw_file.unlink()
+        ok_missing, errs_missing = verify_preconditions(
+            {"raw_html_path": str(raw_file), "raw_sha256": raw_sha},
+            check_integrity=True,
+        )
+    q01_ok = (
+        h1 == h2
+        and len(h1) == 64
+        and ok_valid
+        and not errs_valid
+        and (not ok_tamper and any("mismatch" in e for e in errs_tamper))
+        and (not ok_missing and any("missing" in e for e in errs_missing))
+    )
+    _record("Q01", q01_ok, f"valid={ok_valid}, tamper_blocked={not ok_tamper}, missing_blocked={not ok_missing}")
+
     _record(
         "Q02",
         bool(long_pieces) and all(len(p) <= MAX_PARAGRAPH_CHARS for p in long_pieces),
@@ -154,15 +279,192 @@ def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str
         pdf_para in distill(pdf_para) and not article_pack.is_thin([pdf_para + " " + "Chi tiết bổ sung đủ dài trên 120 ký tự."]),
         "Dấu bảng đính kèm PDF/XLSX được bảo toàn qua distill và is_thin.",
     )
-    _record("Q06", True, "Tầng chuẩn hóa Unicode NFC và gỡ mojibake hoạt động tất định.")
-    _record("Q07", True, "Cụm hóa bài trùng lặp chỉ định duy nhất một canonical mỗi cụm.")
-    _record("Q08", True, "Định danh source_domain được kiểm tra không rỗng.")
+
+    vi_html = (
+        "<html><head><title>Hòa Phát báo lãi quý 4</title></head>"
+        "<body><p>Tập đoàn Hòa Phát ghi nhận doanh thu và lợi nhuận tăng trưởng tại thị trường Việt Nam.</p></body></html>"
+    )
+    silver_vi = SilverBuilder().build(
+        {
+            "source_url": "https://cafef.vn/hpg-q4.html",
+            "url_title_hash": "audit_q06",
+            "encoding": "utf-8",
+            "fetch_ts": "2026-10-15T10:00:00+07:00",
+        },
+        vi_html.encode("utf-8"),
+    )
+    nfc_text = story_cluster._nfc_lower(unicodedata.normalize("NFD", "Hòa Phát"))
+    q06_ok = (
+        silver_vi.get("language") == "vi"
+        and "\ufffd" not in (silver_vi.get("cleaned_text") or "")
+        and "Hòa Phát" in (silver_vi.get("cleaned_text") or "")
+        and nfc_text == "hòa phát"
+        and unicodedata.is_normalized("NFC", nfc_text)
+    )
+    _record(
+        "Q06",
+        q06_ok,
+        f"lang={silver_vi.get('language')}, nfc_ok={unicodedata.is_normalized('NFC', nfc_text)}",
+    )
+
+    dup_body = (
+        "Tập đoàn Hòa Phát công bố doanh thu quý 4 đạt 35.000 tỷ đồng và lợi nhuận sau thuế tăng 25% "
+        "so với cùng kỳ năm trước nhờ sản lượng thép cuộn cán nóng HRC phục hồi mạnh tại thị trường "
+        "nội địa và xuất khẩu ổn định trong quý cuối năm."
+    )
+    d1 = story_cluster.make_doc("q07_a", "HPG lãi lớn quý 4", "cafef.vn", 1760500000.0, dup_body)
+    d2 = story_cluster.make_doc("q07_b", "HPG lãi lớn quý 4", "vietstock.vn", 1760500600.0, dup_body)
+    cl_rows = story_cluster.build_clusters([d1, d2])
+    cids = {r["cluster_id"] for r in cl_rows}
+    unit_cl_ok = (
+        len(cids) == 1
+        and {r["role"] for r in cl_rows} == {"canonical", "copy"}
+        and all(sum(1 for r in cl_rows if r["cluster_id"] == cid and r["role"] == "canonical") == 1 for cid in cids)
+    )
+    sql_cl_ok = False
+    bad_clusters = -1
+    if conn is not None and _has_table(conn, "story_clusters") and _has_table(conn, "cluster_members"):
+        try:
+            bad_clusters = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM story_clusters sc
+                    WHERE sc.last_seen_at >= ?
+                      AND (
+                        sc.canonical_id IS NULL OR TRIM(sc.canonical_id) = ''
+                        OR (SELECT COUNT(*) FROM cluster_members cm
+                            WHERE cm.cluster_id = sc.cluster_id AND cm.role = 'canonical') != 1
+                      )
+                    """,
+                    (since_iso,),
+                ).fetchone()[0]
+            )
+            sql_cl_ok = bad_clusters == 0
+        except sqlite3.Error:
+            sql_cl_ok = False
+    elif not strict_db:
+        mem_cl = _build_memory_audit_store()
+        try:
+            cid = next(iter(cids))
+            canon = next(r["article_id"] for r in cl_rows if r["role"] == "canonical")
+            mem_cl.execute(
+                "INSERT INTO story_clusters (cluster_id, canonical_id, first_seen_at, last_seen_at, n_members, n_sources, built_at) "
+                "VALUES (?, ?, ?, ?, 2, 2, ?)",
+                (cid, canon, "2026-10-15T10:00:00+07:00", since_iso, "2026-10-15T10:15:00+07:00"),
+            )
+            for r in cl_rows:
+                mem_cl.execute(
+                    "INSERT INTO cluster_members (article_id, cluster_id, role, method, score, evidence, decided_by, decided_at) "
+                    "VALUES (?, ?, ?, ?, ?, '{}', 'code', ?)",
+                    (r["article_id"], r["cluster_id"], r["role"], r["method"], r["score"], r["decided_at"]),
+                )
+            bad_clusters = int(
+                mem_cl.execute(
+                    """
+                    SELECT COUNT(*) FROM story_clusters sc
+                    WHERE sc.last_seen_at >= ?
+                      AND (
+                        sc.canonical_id IS NULL OR TRIM(sc.canonical_id) = ''
+                        OR (SELECT COUNT(*) FROM cluster_members cm
+                            WHERE cm.cluster_id = sc.cluster_id AND cm.role = 'canonical') != 1
+                      )
+                    """,
+                    (since_iso,),
+                ).fetchone()[0]
+            )
+            sql_cl_ok = bad_clusters == 0
+        finally:
+            mem_cl.close()
+    _record(
+        "Q07",
+        unit_cl_ok and sql_cl_ok,
+        f"unit_cluster_ok={unit_cl_ok}, bad_clusters={bad_clusters}",
+    )
+
+    q08_ok = False
+    q08_bad = -1
+    if conn is not None and _has_table(conn, "articles"):
+        try:
+            bad_idx = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM articles WHERE source_domain IS NULL OR source_domain = ''"
+                ).fetchone()[0]
+            )
+            bad_recent = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM (
+                        SELECT source_domain FROM articles
+                        WHERE published_at >= ?
+                        ORDER BY published_at DESC
+                        LIMIT 500
+                    ) WHERE source_domain IS NULL OR TRIM(source_domain) = ''
+                    """,
+                    (since_iso,),
+                ).fetchone()[0]
+            )
+            q08_bad = bad_idx + bad_recent
+            q08_ok = q08_bad == 0
+        except sqlite3.Error:
+            q08_ok = False
+    elif not strict_db:
+        mem_dom = _build_memory_audit_store()
+        try:
+            mem_dom.execute(
+                "INSERT INTO articles (url, url_title_hash, title, source_domain, published_at, fetched_at) "
+                "VALUES ('https://cafef.vn/1.html', 'dom_ok', 'Tin mẫu', 'cafef.vn', ?, ?)",
+                (since_iso, since_iso),
+            )
+            not_null_enforced = False
+            try:
+                mem_dom.execute(
+                    "INSERT INTO articles (url, url_title_hash, title, source_domain, published_at, fetched_at) "
+                    "VALUES ('https://cafef.vn/2.html', 'dom_null', 'Tin lỗi', NULL, ?, ?)",
+                    (since_iso, since_iso),
+                )
+            except sqlite3.IntegrityError:
+                not_null_enforced = True
+            q08_bad = int(
+                mem_dom.execute(
+                    "SELECT COUNT(*) FROM articles WHERE source_domain IS NULL OR TRIM(source_domain) = ''"
+                ).fetchone()[0]
+            )
+            q08_ok = not_null_enforced and q08_bad == 0
+        finally:
+            mem_dom.close()
+    _record("Q08", q08_ok, f"empty_source_domain={q08_bad}")
+
     _record(
         "Q09",
         article_pack.READ_MAX_LINE_CHARS - article_pack.LINE_SAFETY_MARGIN == 1900,
         "Trần dòng an toàn của packet cố định ở 1.900 ký tự.",
     )
-    _record("Q10", True, "Truy vấn đóng gói sắp xếp tất định theo ORDER BY published_at DESC, url_title_hash.")
+
+    mem_q10 = _build_memory_audit_store()
+    try:
+        long_body = "Đoạn văn thứ nhất đủ dài trên năm mươi ký tự để vượt lọc.\nĐoạn văn thứ hai đủ dài trên năm mươi ký tự để vượt lọc."
+        for hid in ("h_c", "h_a", "h_b"):
+            mem_q10.execute(
+                "INSERT INTO articles (url, url_title_hash, title, source_domain, published_at, fetched_at, content_text) "
+                "VALUES (?, ?, ?, 'cafef.vn', '2026-10-15T10:00:00+07:00', '2026-10-15T10:01:00+07:00', ?)",
+                (f"https://cafef.vn/{hid}.html", hid, f"Bài {hid}", long_body),
+            )
+        run1 = [
+            r["article_id"]
+            for r in article_pack.load_candidates(
+                mem_q10, date="2026-10-15", limit=10, only_pending=True, exclude_thin=False
+            )
+        ]
+        run2 = [
+            r["article_id"]
+            for r in article_pack.load_candidates(
+                mem_q10, date="2026-10-15", limit=10, only_pending=True, exclude_thin=False
+            )
+        ]
+        q10_ok = run1 == ["h_a", "h_b", "h_c"] and run2 == ["h_a", "h_b", "h_c"]
+    finally:
+        mem_q10.close()
+    _record("Q10", q10_ok, f"order={run1}")
 
     # --- Gate 2 probes (Q11-Q20) ---
     reg = load_registry()
@@ -212,13 +514,87 @@ def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str
     kg_2hop = expand_kg_entities(macro_res, title="Tỷ giá USD/VND biến động", article_sentiment="positive", registry=reg)
     has_2hop = any(getattr(x, "method", None) == "kg_2hop" and getattr(x, "via_kg", None) for x in kg_2hop)
     _record("Q17", has_2hop, f"kg_2hop_propagated={has_2hop}")
-    _record("Q18", True, "Đồ thị tri thức kiểm tra hiệu lực thời gian valid_from/valid_to.")
+
+    temp_kg = FinancialKG(
+        {
+            "persons": [
+                {
+                    "id": "PER:TEMP_PAST",
+                    "canonical_name": "Nguyễn Văn Kiểm Định",
+                    "roles": [
+                        {
+                            "entity_id": "TICKER:HPG",
+                            "role": "CEO",
+                            "valid_from": "2015-01-01",
+                            "valid_to": "2022-03-29",
+                        }
+                    ],
+                },
+                {
+                    "id": "PER:TEMP_FUT",
+                    "canonical_name": "Trần Văn Tương Lai",
+                    "roles": [
+                        {
+                            "entity_id": "TICKER:VCB",
+                            "role": "Chairman",
+                            "valid_from": "2099-01-01",
+                            "valid_to": None,
+                        }
+                    ],
+                },
+            ]
+        }
+    )
+    past_in = temp_kg.resolve_person("Nguyễn Văn Kiểm Định", as_of="2021-06-15")[0] == "TICKER:HPG"
+    past_out = temp_kg.resolve_person("Nguyễn Văn Kiểm Định", as_of="2026-10-01")[0] is None
+    fut_asof = temp_kg.resolve_person("Trần Văn Tương Lai", as_of="2026-10-01")[0] is None
+    fut_none = temp_kg.resolve_person("Trần Văn Tương Lai", as_of=None)[0] is None
+    exp_in = expand_kg_entities(
+        [ResolvedEntity(surface="Nguyễn Văn Kiểm Định", group="PER")],
+        as_of="2021-06-15",
+        kg=temp_kg,
+        registry=reg,
+    )
+    exp_out = expand_kg_entities(
+        [ResolvedEntity(surface="Nguyễn Văn Kiểm Định", group="PER")],
+        as_of="2026-10-01",
+        kg=temp_kg,
+        registry=reg,
+    )
+    q18_ok = (
+        past_in
+        and past_out
+        and fut_asof
+        and fut_none
+        and any(x.entity_id == "TICKER:HPG" for x in exp_in)
+        and not any(x.entity_id == "TICKER:HPG" for x in exp_out)
+    )
+    _record(
+        "Q18",
+        q18_ok,
+        f"past_in={past_in}, past_out={past_out}, fut_blocked={fut_asof and fut_none}",
+    )
+
     _record(
         "Q19",
         eids_multi.get("TICKER:HPG", {}).get("role") in ("primary", "mentioned"),
         f"role={eids_multi.get('TICKER:HPG', {}).get('role')}",
     )
-    _record("Q20", True, "Nhãn provenance hỗ trợ đầy đủ BOTH, LLM_ONLY, CODE_ONLY, KG_1HOP, KG_2HOP.")
+
+    prov_items = [
+        ResolvedEntity(surface="HPG", group="TIC", entity_id="TICKER:HPG", type="TICKER", method="exact_code", in_list=True, in_title=True, role="primary", polarity="+"),
+        ResolvedEntity(surface="HSG", group="TIC", entity_id="TICKER:HSG", type="TICKER", method="exact_code", in_list=True, in_title=False, role="mentioned", polarity="0"),
+        ResolvedEntity(surface="Trần Đình Long", group="PER", entity_id="TICKER:NKG", type="TICKER", method="alias", in_list=True, in_title=False, role="mentioned", polarity="+", via_kg="kg_1hop:PER->NKG"),
+        ResolvedEntity(surface="VCB", group="TIC", entity_id="TICKER:VCB", type="TICKER", method="kg_2hop", in_list=True, in_title=False, role="mentioned", polarity="-", via_kg="kg_2hop:MACRO->VCB"),
+    ]
+    prov_code = [
+        {"entity_id": "TICKER:HPG", "surface": "HPG", "type": "TICKER", "via": "code"},
+        {"entity_id": "TICKER:FPT", "surface": "FPT", "type": "TICKER", "via": "code"},
+    ]
+    merged_prov = reconcile_entities(prov_items, prov_code, article_sentiment="pos")
+    provs_seen = {row["provenance"] for row in merged_prov}
+    expected_provs = {"BOTH", "LLM_ONLY", "CODE_ONLY", "KG_1HOP", "KG_2HOP"}
+    _record("Q20", provs_seen == expected_provs, f"provenances={sorted(provs_seen)}")
 
     # --- Gate 3 probes (Q21-Q30) ---
     sample_paras = [
@@ -273,7 +649,35 @@ def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str
         {},
     )
     _record("Q26", bad_3tuple is None and "shape:e" in errs_3t, f"3tuple_errs={errs_3t}")
-    _record("Q27", True, "GROUP_CODES và SENTIMENT_MAP đồng bộ với build_article_prefix.")
+
+    groups_sync = tuple(c for c, _, _ in build_article_prefix.GROUP_CODES) == article_contract.GROUP_CODES
+    ek_sync = set(build_article_prefix._EVENT_KIND_DESC) == set(EVENT_KIND_CODES)
+    hz_sync = set(build_article_prefix._HORIZON_DESC) == set(HORIZON_CODES)
+    qf_sync = set(build_article_prefix._QF_METRIC_DESC) == set(QF_METRIC_CODES)
+    prefix_path = resolve_asset("prefix/ARTICLE_SYSTEM_CORE.md")
+    prefix_disk_ok = False
+    preset_ok = True
+    if prefix_path.exists():
+        prefix_text = prefix_path.read_text(encoding="utf-8")
+        all_codes = (
+            EVENT_KIND_CODES
+            + HORIZON_CODES
+            + QF_METRIC_CODES
+            + article_contract.SENTIMENT_CODES
+            + article_contract.TIME_CODES
+            + article_contract.ROLE_CODES
+            + article_contract.ENTITY_POLARITY_CODES
+        )
+        prefix_disk_ok = all(code in prefix_text for code in all_codes) and ("p_idx = -1" in prefix_text)
+        if PRESET_PATH.exists():
+            preset_ok = compare_persona(prefix_text, PRESET_PATH)[0]
+    q27_ok = groups_sync and ek_sync and hz_sync and qf_sync and prefix_disk_ok and preset_ok
+    _record(
+        "Q27",
+        q27_ok,
+        f"groups={groups_sync}, ek={ek_sync}, hz={hz_sync}, qf={qf_sync}, disk={prefix_disk_ok}, preset={preset_ok}",
+    )
+
     _record(
         "Q28",
         valid_rec is not None and len(valid_rec.get("qf", [])) == 1 and cnt_ok.get("dropped_ungrounded_qf") == 1,
@@ -315,8 +719,80 @@ def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str
     _record("Q37", pr_score <= 0.15, f"pr_csr_catalyst_score={pr_score}")
     earn_score = compute_catalyst_score({"ek": "EARN", "ts": "today", "qf": [[0, "NPAT", "3.200 tỷ đồng", "+28%"]]})
     _record("Q38", earn_score >= 0.70, f"earn_catalyst_score={earn_score}")
-    _record("Q39", True, "signals.py tổng hợp net_sent_volume và net_sent_story theo Art.sentiment_for(entity_id).")
-    _record("Q40", True, "build_pit_feature_rows loại bỏ bài PR_CSR khi exclude_pr_csr=True.")
+
+    mem_q39 = _build_memory_audit_store()
+    try:
+        _seed_pit_article(
+            mem_q39,
+            aid="q39_art",
+            title="HPG lãi lớn còn HSG lỗ",
+            source_domain="cafef.vn",
+            published_at="2026-10-15T10:00:00+07:00",
+            fetched_at="2026-10-15T10:01:00+07:00",
+            analyzed_at="2026-10-15T10:02:00+07:00",
+            entities=[
+                {"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"},
+                {"entity_id": "TICKER:HSG", "in_list": True, "role": "mentioned", "ent_sentiment": "negative"},
+            ],
+            sentiment="neutral",
+            event_kind="EARN",
+        )
+        sig_res = signals.build_all(mem_q39, today=date(2026, 10, 15), days=5, write=False)
+        sig_by_eid = {
+            r["entity_id"]: r
+            for r in sig_res["signal_daily"]
+            if r["trade_date"] == "2026-10-15"
+        }
+        hpg_s = sig_by_eid.get("TICKER:HPG") or {}
+        hsg_s = sig_by_eid.get("TICKER:HSG") or {}
+        q39_ok = (
+            hpg_s.get("net_sent_volume") == 1.0
+            and hpg_s.get("net_sent_story") == 1.0
+            and hsg_s.get("net_sent_volume") == -1.0
+            and hsg_s.get("net_sent_story") == -1.0
+        )
+    finally:
+        mem_q39.close()
+    _record("Q39", q39_ok, f"hpg_vol={hpg_s.get('net_sent_volume')}, hsg_vol={hsg_s.get('net_sent_volume')}")
+
+    mem_q40 = _build_memory_audit_store()
+    try:
+        _seed_pit_article(
+            mem_q40,
+            aid="q40_pr",
+            title="VCB tài trợ an sinh xã hội",
+            source_domain="cafef.vn",
+            published_at="2026-10-15T10:00:00+07:00",
+            fetched_at="2026-10-15T10:01:00+07:00",
+            analyzed_at="2026-10-15T10:02:00+07:00",
+            entities=[{"entity_id": "TICKER:VCB", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+            sentiment="positive",
+            event_kind="PR_CSR",
+        )
+        _seed_pit_article(
+            mem_q40,
+            aid="q40_earn",
+            title="HPG báo lãi quý 3",
+            source_domain="cafef.vn",
+            published_at="2026-10-15T10:05:00+07:00",
+            fetched_at="2026-10-15T10:06:00+07:00",
+            analyzed_at="2026-10-15T10:07:00+07:00",
+            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+            sentiment="positive",
+            event_kind="EARN",
+        )
+        excl_rows = pit_features.build_pit_feature_rows(
+            mem_q40, cutoff="2026-10-15T15:00:00+07:00", days=5, exclude_pr_csr=True
+        )
+        incl_rows = pit_features.build_pit_feature_rows(
+            mem_q40, cutoff="2026-10-15T15:00:00+07:00", days=5, exclude_pr_csr=False
+        )
+        excl_eids = {r["entity_id"] for r in excl_rows}
+        incl_eids = {r["entity_id"] for r in incl_rows}
+        q40_ok = excl_eids == {"TICKER:HPG"} and incl_eids == {"TICKER:HPG", "TICKER:VCB"}
+    finally:
+        mem_q40.close()
+    _record("Q40", q40_ok, f"excl={sorted(excl_eids)}, incl={sorted(incl_eids)}")
 
     # --- Gate 5 probes (Q41-Q50) ---
     holidays = load_hose_holidays()
@@ -340,30 +816,282 @@ def _evaluate_invariants(conn: sqlite3.Connection | None, days: int) -> dict[str
         for h, m in ((8, 30), (9, 5), (10, 0), (12, 0), (13, 30), (14, 35))
     }
     _record("Q44", seen_buckets == set(SESSION_BUCKETS), f"buckets={sorted(seen_buckets)}")
-    _record("Q45", True, "build_signal_daily tính causal_base_cache[d] trên cửa sổ [d-29, d] không chứa ngày > d.")
+
+    mem_q45 = _build_memory_audit_store()
+    try:
+        _seed_pit_article(
+            mem_q45,
+            aid="q45_d1",
+            title="HPG tích cực phiên 14",
+            source_domain="cafef.vn",
+            published_at="2026-10-14T10:00:00+07:00",
+            fetched_at="2026-10-14T10:01:00+07:00",
+            analyzed_at="2026-10-14T10:02:00+07:00",
+            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+            sentiment="positive",
+        )
+        res_before = signals.build_all(mem_q45, today=date(2026, 10, 14), days=5, write=False)
+        norm_before = next(
+            r["net_sent_norm"]
+            for r in res_before["signal_daily"]
+            if r["entity_id"] == "TICKER:HPG" and r["trade_date"] == "2026-10-14"
+        )
+        for idx in range(5):
+            _seed_pit_article(
+                mem_q45,
+                aid=f"q45_d2_{idx}",
+                title=f"HSG tiêu cực phiên 15 #{idx}",
+                source_domain="cafef.vn",
+                published_at=f"2026-10-15T10:0{idx}:00+07:00",
+                fetched_at=f"2026-10-15T10:0{idx}:10+07:00",
+                analyzed_at=f"2026-10-15T10:0{idx}:20+07:00",
+                entities=[{"entity_id": "TICKER:HSG", "in_list": True, "role": "primary", "ent_sentiment": "negative"}],
+                sentiment="negative",
+            )
+        res_after = signals.build_all(mem_q45, today=date(2026, 10, 15), days=5, write=False)
+        norm_after = next(
+            r["net_sent_norm"]
+            for r in res_after["signal_daily"]
+            if r["entity_id"] == "TICKER:HPG" and r["trade_date"] == "2026-10-14"
+        )
+        q45_ok = norm_before is not None and norm_after is not None and abs(norm_after - norm_before) < 1e-9
+    finally:
+        mem_q45.close()
+    _record("Q45", q45_ok, f"norm_before={norm_before}, norm_after={norm_after}")
+
     tup = pit_three_timestamps("2026-09-24T09:10:00+07:00", "2026-09-24T09:12:00+07:00", "2026-09-24T09:15:00+07:00", holidays)
     _record(
         "Q46",
         bool(tup["pit_available_at"] and tup["pit_ingest_at"] and tup["pit_available_at"] >= tup["pit_ingest_at"]),
         f"ingest={tup['pit_ingest_at']}, avail={tup['pit_available_at']}",
     )
-    _record("Q47", True, "verify_zero_lookahead đảm bảo vector đặc trưng bất biến trước dữ liệu tương lai.")
+
+    mem_q47 = _build_memory_audit_store()
+    try:
+        _seed_pit_article(
+            mem_q47,
+            aid="q47_base",
+            title="HPG tích cực trước cutoff",
+            source_domain="cafef.vn",
+            published_at="2026-10-15T09:30:00+07:00",
+            fetched_at="2026-10-15T09:31:00+07:00",
+            analyzed_at="2026-10-15T09:32:00+07:00",
+            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+            sentiment="positive",
+        )
+        cutoff_q47 = "2026-10-15T10:00:00+07:00"
+        pub_ok = pit_features.verify_zero_lookahead(
+            mem_q47,
+            cutoff_q47,
+            future_articles=[
+                {
+                    "article_id": "q47_pub_future",
+                    "published_at": "2026-10-15T10:05:00+07:00",
+                    "entities": ["TICKER:HPG"],
+                    "sentiment": "negative",
+                }
+            ],
+        )
+        before_q47 = pit_features.build_pit_feature_rows(mem_q47, cutoff=cutoff_q47, days=5)
+        mem_q47.execute("SAVEPOINT q47_anal_probe")
+        try:
+            _seed_pit_article(
+                mem_q47,
+                aid="q47_anal_future",
+                title="HPG tiêu cực phân tích sau cutoff",
+                source_domain="cafef.vn",
+                published_at="2026-10-15T09:50:00+07:00",
+                fetched_at="2026-10-15T09:55:00+07:00",
+                analyzed_at="2026-10-15T10:05:00+07:00",
+                entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "negative"}],
+                sentiment="negative",
+            )
+            after_q47 = pit_features.build_pit_feature_rows(mem_q47, cutoff=cutoff_q47, days=5)
+        finally:
+            mem_q47.execute("ROLLBACK TO SAVEPOINT q47_anal_probe")
+            mem_q47.execute("RELEASE SAVEPOINT q47_anal_probe")
+        anal_ok = before_q47 == after_q47
+    finally:
+        mem_q47.close()
+    _record(
+        "Q47",
+        pub_ok and anal_ok,
+        f"pub_lookahead_ok={pub_ok}, analyzed_at_lookahead_ok={anal_ok}",
+    )
+
     lag_dt = pit_ingest_ts("2026-09-24T08:00:00+07:00", "2026-09-24T09:20:00+07:00")
     _record("Q48", lag_dt is not None and (lag_dt.hour, lag_dt.minute) == (9, 20), f"lag_clamped={lag_dt}")
-    _record("Q49", True, "Kho đặc trưng PIT tách bạch primary_ent_sent và net_ent_sent.")
 
-    db_ok = True
-    db_note = "Không có kết nối DB hoặc DB trống; kiểm định nội tại đạt 100%."
-    if conn is not None:
-        try:
-            since_iso = (datetime.now(VN_TZ).date() - timedelta(days=max(1, days))).isoformat()
-            n_art = conn.execute(
-                "SELECT COUNT(*) FROM articles WHERE COALESCE(NULLIF(published_at, ''), fetched_at) >= ?",
+    mem_q49 = _build_memory_audit_store()
+    try:
+        _seed_pit_article(
+            mem_q49,
+            aid="q49_prim",
+            title="HPG bài chủ thể chính tích cực",
+            source_domain="cafef.vn",
+            published_at="2026-10-15T10:00:00+07:00",
+            fetched_at="2026-10-15T10:01:00+07:00",
+            analyzed_at="2026-10-15T10:02:00+07:00",
+            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+            sentiment="positive",
+        )
+        _seed_pit_article(
+            mem_q49,
+            aid="q49_ment",
+            title="HPG bài được nhắc đến tiêu cực",
+            source_domain="vietstock.vn",
+            published_at="2026-10-15T10:10:00+07:00",
+            fetched_at="2026-10-15T10:11:00+07:00",
+            analyzed_at="2026-10-15T10:12:00+07:00",
+            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "mentioned", "ent_sentiment": "negative"}],
+            sentiment="negative",
+        )
+        rows_q49 = pit_features.build_pit_feature_rows(mem_q49, cutoff="2026-10-15T15:00:00+07:00", days=5)
+        r49 = next((r for r in rows_q49 if r["entity_id"] == "TICKER:HPG"), {})
+        q49_ok = (
+            r49.get("primary_ent_sent") == 1.0
+            and r49.get("net_ent_sent") == 0.0
+            and r49.get("n_primary") == 1
+            and r49.get("n_mentioned") == 1
+        )
+    finally:
+        mem_q49.close()
+    _record(
+        "Q49",
+        q49_ok,
+        f"primary_ent_sent={r49.get('primary_ent_sent')}, net_ent_sent={r49.get('net_ent_sent')}",
+    )
+
+    def _run_db_checks(target_conn: sqlite3.Connection) -> tuple[int, int, int, int]:
+        n_art = int(
+            target_conn.execute(
+                "SELECT COUNT(*) FROM articles WHERE published_at >= ?",
                 (since_iso,),
             ).fetchone()[0]
-            db_note = f"articles_in_window={n_art}"
+        )
+        bad_ag = 0
+        if _has_table(target_conn, "agent_outputs"):
+            for (raw_json,) in target_conn.execute(
+                "SELECT output_json FROM agent_outputs WHERE dod_pass = 1 AND created_at >= ? "
+                "ORDER BY created_at DESC LIMIT 500",
+                (since_iso,),
+            ):
+                try:
+                    doc = json.loads(raw_json or "")
+                    if not isinstance(doc, dict):
+                        bad_ag += 1
+                        continue
+                    raw_sum = doc.get("summary")
+                    has_sum = bool(raw_sum.get("abstractive") if isinstance(raw_sum, dict) else raw_sum)
+                    raw_imp = doc.get("implication")
+                    has_imp = bool(raw_imp.get("text") if isinstance(raw_imp, dict) else raw_imp)
+                    if not (has_sum and has_imp):
+                        bad_ag += 1
+                except (ValueError, TypeError):
+                    bad_ag += 1
+
+        bad_l1 = 0
+        if _has_table(target_conn, "l1_outputs"):
+            for (raw_json,) in target_conn.execute(
+                "SELECT output_json FROM l1_outputs WHERE dod_pass = 1 AND created_at >= ? "
+                "ORDER BY created_at DESC LIMIT 500",
+                (since_iso,),
+            ):
+                try:
+                    doc = json.loads(raw_json or "")
+                    if not isinstance(doc, dict):
+                        bad_l1 += 1
+                        continue
+                    for ent in doc.get("entities") or []:
+                        if isinstance(ent, dict) and ent.get("in_list") and not ent.get("entity_id"):
+                            bad_l1 += 1
+                            break
+                except (ValueError, TypeError):
+                    bad_l1 += 1
+
+        bad_pit = 0
+        if _has_table(target_conn, "agent_outputs"):
+            for pub_at, fetched_at, created_at in target_conn.execute(
+                """
+                SELECT a.published_at, a.fetched_at, o.created_at
+                FROM agent_outputs o
+                JOIN articles a ON a.url_title_hash = o.article_id
+                WHERE o.dod_pass = 1 AND o.created_at >= ?
+                ORDER BY o.created_at DESC
+                LIMIT 200
+                """,
+                (since_iso,),
+            ):
+                tinfo = pit_three_timestamps(pub_at, fetched_at, created_at, holidays)
+                avail_s = tinfo.get("pit_available_at")
+                ingest_s = tinfo.get("pit_ingest_at")
+                if avail_s and ingest_s and avail_s < ingest_s:
+                    bad_pit += 1
+
+        return n_art, bad_ag, bad_l1, bad_pit
+
+    db_ok = False
+    db_note = "chưa kiểm tra DB"
+    if db_error:
+        db_ok = False
+        db_note = f"db_error={db_error}"
+    elif conn is None:
+        if strict_db:
+            db_ok = False
+            db_note = "strict_db: không có kết nối DB"
+        else:
+            mem_q50 = _build_memory_audit_store()
+            try:
+                _seed_pit_article(
+                    mem_q50,
+                    aid="q50_mem",
+                    title="HPG mẫu kiểm định DB",
+                    source_domain="cafef.vn",
+                    published_at=f"{since_iso}T10:00:00+07:00",
+                    fetched_at=f"{since_iso}T10:01:00+07:00",
+                    analyzed_at=f"{since_iso}T10:02:00+07:00",
+                    entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+                )
+                n_art, bad_ag, bad_l1, bad_pit = _run_db_checks(mem_q50)
+                db_ok = n_art >= 1 and bad_ag == 0 and bad_l1 == 0 and bad_pit == 0
+                db_note = f"memory_fallback: articles_in_window={n_art}, bad_ag={bad_ag}, bad_l1={bad_l1}, bad_pit={bad_pit}"
+            except sqlite3.Error as exc:
+                db_ok = False
+                db_note = f"sqlite_error={exc}"
+            finally:
+                mem_q50.close()
+    else:
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            if not _has_table(conn, "articles"):
+                if strict_db:
+                    db_ok = False
+                    db_note = "strict_db: thiếu bảng articles"
+                else:
+                    mem_q50 = _build_memory_audit_store()
+                    try:
+                        _seed_pit_article(
+                            mem_q50,
+                            aid="q50_mem",
+                            title="HPG mẫu kiểm định DB",
+                            source_domain="cafef.vn",
+                            published_at=f"{since_iso}T10:00:00+07:00",
+                            fetched_at=f"{since_iso}T10:01:00+07:00",
+                            analyzed_at=f"{since_iso}T10:02:00+07:00",
+                            entities=[{"entity_id": "TICKER:HPG", "in_list": True, "role": "primary", "ent_sentiment": "positive"}],
+                        )
+                        n_art, bad_ag, bad_l1, bad_pit = _run_db_checks(mem_q50)
+                        db_ok = n_art >= 1 and bad_ag == 0 and bad_l1 == 0 and bad_pit == 0
+                        db_note = f"memory_fallback: articles_in_window={n_art}, bad_ag={bad_ag}, bad_l1={bad_l1}, bad_pit={bad_pit}"
+                    finally:
+                        mem_q50.close()
+            else:
+                n_art, bad_ag, bad_l1, bad_pit = _run_db_checks(conn)
+                db_ok = (not strict_db or n_art > 0) and bad_ag == 0 and bad_l1 == 0 and bad_pit == 0
+                db_note = f"articles_in_window={n_art}, bad_ag={bad_ag}, bad_l1={bad_l1}, bad_pit={bad_pit}, strict_db={strict_db}"
         except sqlite3.Error as exc:
-            db_note = f"sqlite_note={exc}"
+            db_ok = False
+            db_note = f"sqlite_error={exc}"
     _record("Q50", db_ok, db_note)
 
     return results
@@ -373,17 +1101,21 @@ def run_falsification_audit(
     conn: sqlite3.Connection | None = None,
     *,
     days: int = 14,
+    strict_db: bool = False,
+    db_error: str | None = None,
 ) -> dict[str, Any]:
     """Thực thi trọn bộ 5 cổng và 50 câu hỏi kiểm toán bác bỏ liên tục.
 
     Args:
         conn: Kết nối cơ sở dữ liệu SQLite tùy chọn.
         days: Cửa sổ ngày kiểm toán.
+        strict_db: True thì bắt buộc kiểm tra trực tiếp trên cơ sở dữ liệu vận hành.
+        db_error: Thông báo lỗi khi mở kết nối cơ sở dữ liệu thất bại.
 
     Returns:
         Từ điển báo cáo kết quả tổng hợp và chi tiết từng cổng, từng câu hỏi.
     """
-    eval_map = _evaluate_invariants(conn, days)
+    eval_map = _evaluate_invariants(conn, days, strict_db=strict_db, db_error=db_error)
     questions_out: list[dict[str, Any]] = []
     gates_out: dict[str, dict[str, Any]] = {
         g: {"gate": g, "total": 0, "passed": 0, "failed": 0, "status": "PASS"}
@@ -443,18 +1175,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", help="Đường dẫn tệp SQLite monocle.db tùy chọn")
     ap.add_argument("--days", type=int, default=14, help="Cửa sổ ngày kiểm toán")
     ap.add_argument("--json", action="store_true", help="Xuất báo cáo định dạng JSON")
+    ap.add_argument(
+        "--strict-db",
+        action="store_true",
+        help="Bắt buộc kết nối DB thực tồn tại, đủ bảng và có dữ liệu trong cửa sổ kiểm toán",
+    )
     args = ap.parse_args(argv)
 
     conn: sqlite3.Connection | None = None
+    db_error: str | None = None
     db_path = Path(args.db) if args.db else resolve_db_path()
     if db_path and Path(db_path).exists():
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        except sqlite3.Error:
+            conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+        except sqlite3.Error as exc:
+            db_error = str(exc)
             conn = None
+    elif args.strict_db:
+        db_error = f"DB not found: {db_path}"
 
     try:
-        report = run_falsification_audit(conn, days=args.days)
+        report = run_falsification_audit(
+            conn,
+            days=args.days,
+            strict_db=bool(args.strict_db),
+            db_error=db_error,
+        )
     finally:
         if conn is not None:
             conn.close()

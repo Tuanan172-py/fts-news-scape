@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import inspect
 import json
 import re
 import shutil
@@ -11,10 +12,11 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from src.core.config import get_data_paths
 from src.ops import breakers as br
 from src.ops import metrics as wave_metrics
 from src.ops import trace as tracing
-from src.ops.config import PROJECT_ROOT, OpsPaths
+from src.ops.config import PROJECT_ROOT, OpsPaths, resolve_paths
 from src.ops.order import demote, load_order, save_order
 from src.ops.present import FAILURE_CLASS, WAVE_STATUS, alert_card, fmt_datetime, label
 from src.ops.procrun import StepResult, python_cmd, run_step
@@ -22,8 +24,10 @@ from src.ops.store import OpsStore, iso, now_vn
 from src.ops.trace import Tracer
 
 SCRIPTS = PROJECT_ROOT / "scripts"
-TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
-OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
+_INIT_TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
+_INIT_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
+TASK_DIR = _INIT_TASK_DIR
+OUT_DIR = _INIT_OUT_DIR
 MIN_COVERAGE = 0.90
 
 _BATCH_LINE = re.compile(r"^\s*(✅|⚠️)\s+(\S+):\s+([A-Z_]+)\s+\((\d+) bài\)\s*(.*)$")
@@ -121,7 +125,7 @@ class WaveSteps:
 
     def __init__(self, store: OpsStore, cfg: dict, paths: OpsPaths, *,
                  executor: Callable[..., StepResult] = run_step,
-                 task_dir: Path = TASK_DIR, out_dir: Path = OUT_DIR,
+                 task_dir: Path | None = None, out_dir: Path | None = None,
                  db_probe: Callable[[], tuple[bool, str]] | None = None) -> None:
         """Gắn phụ thuộc của các bước.
 
@@ -139,11 +143,39 @@ class WaveSteps:
         self.paths = paths
         self.breakers = br.Breakers(store, cfg["breaker"])
         self.executor = executor
-        self.task_dir = task_dir
-        self.out_dir = out_dir
-        self.db_probe = db_probe or _default_db_probe
+        if task_dir is not None:
+            self.task_dir = Path(task_dir)
+        elif TASK_DIR != _INIT_TASK_DIR:
+            self.task_dir = Path(TASK_DIR)
+        else:
+            self.task_dir = get_data_paths(paths.data_dir).article_tasks
+        if out_dir is not None:
+            self.out_dir = Path(out_dir)
+        elif OUT_DIR != _INIT_OUT_DIR:
+            self.out_dir = Path(OUT_DIR)
+        else:
+            self.out_dir = get_data_paths(paths.data_dir).article_outputs
+        self._monocle_db: Path | None = (
+            (self.paths.data_dir / "monocle.db").resolve()
+            if self._is_isolated()
+            else None
+        )
+        self.db_probe = db_probe or (lambda: _default_db_probe(self._monocle_db))
 
     # ── tiện ích ─────────────────────────────────────────────────────────────
+    def _is_isolated(self) -> bool:
+        return self.paths.data_dir.resolve() != resolve_paths().data_dir.resolve()
+
+    def _child_env(self, base_env: dict[str, str] | None = None) -> dict[str, str]:
+        env: dict[str, str] = {
+            "MONOCLE_DATA_DIR": str(self.paths.data_dir),
+            "MONOCLE_HARNESS_DB": str(self.paths.harness_db),
+        }
+        if self._monocle_db is not None:
+            env["MONOCLE_DB_PATH"] = str(self._monocle_db)
+        if base_env:
+            env.update(base_env)
+        return env
     def _deadline(self, step: str) -> float:
         return float(self.cfg["wave"]["deadlines_minutes"].get(step, 10)) * 60
 
@@ -181,10 +213,11 @@ class WaveSteps:
         self.store.emit("step.started", f"{spec.wave_id}: bắt đầu {step}", actor="wave",
                         wave_id=spec.wave_id, step=step)
         stop_fn = (lambda: self.stop_requested(spec.wave_id)) if interruptible else None
+        trace_env = self._tracer(spec).child_env(parent) if parent else None
         res = self.executor(python_cmd(SCRIPTS / "article_run.py", *args), cwd=PROJECT_ROOT,
                             log_path=self._log(spec, step), deadline_s=self._deadline(step),
                             progress_fn=progress_fn, silence_s=silence_s, stop_fn=stop_fn,
-                            extra_env=self._tracer(spec).child_env(parent) if parent else None)
+                            extra_env=self._child_env(trace_env))
         level = "info" if res.ok else "error"
         self.store.emit("step.done" if res.ok else "step.failed",
                         f"{spec.wave_id}: {step} → {res.outcome} ({res.duration_s:.0f}s)",
@@ -212,18 +245,31 @@ class WaveSteps:
         mtimes = [Path(f).stat().st_mtime for f in files if Path(f).exists()]
         return len(files), max(mtimes) if mtimes else 0.0
 
-    def _coverage(self, wave_id: str) -> tuple[int, int]:
+    def _wave_article_ids(self, wave_id: str) -> list[str]:
         from scripts import article_run as ar
 
-        total = len(ar.wave_article_ids(wave_id))
-        received = len(ar.wave_received_ids(wave_id))
+        fn = ar.wave_article_ids
+        if "task_dir" in inspect.signature(fn).parameters:
+            return fn(wave_id, task_dir=self.task_dir)
+        return fn(wave_id)
+
+    def _wave_received_ids(self, wave_id: str) -> set[str]:
+        from scripts import article_run as ar
+
+        fn = ar.wave_received_ids
+        params = inspect.signature(fn).parameters
+        if "task_dir" in params and "out_dir" in params:
+            return fn(wave_id, task_dir=self.task_dir, out_dir=self.out_dir)
+        return fn(wave_id)
+
+    def _coverage(self, wave_id: str) -> tuple[int, int]:
+        total = len(self._wave_article_ids(wave_id))
+        received = len(self._wave_received_ids(wave_id))
         return received, total
 
     def _count_repair_round(self, wave_id: str) -> None:
         """Ghi một vòng vá vào bộ đếm bền của đợt và của từng bài còn thiếu."""
-        from scripts import article_run as ar
-
-        missing = sorted(set(ar.wave_article_ids(wave_id)) - set(ar.wave_received_ids(wave_id)))
+        missing = sorted(set(self._wave_article_ids(wave_id)) - set(self._wave_received_ids(wave_id)))
         self.store.bump_attempts(missing, wave_id)
         key = f"repair_rounds:{wave_id}"
         self.store.set_state(key, str(int(self.store.get_state(key, "0") or 0) + 1))
@@ -382,7 +428,7 @@ class WaveSteps:
                             progress_fn=progress,
                             silence_s=float(w["progress_silence_minutes"]) * 60,
                             stop_fn=lambda: self.stop_requested(spec.wave_id),
-                            extra_env=tr.child_env(sid))
+                            extra_env=self._child_env(tr.child_env(sid)))
         classes: list[str] = []
         batches: list[list[Any]] = []
         for batch_id, status, items, error in parse_batch_lines(res.tail):
@@ -477,7 +523,7 @@ class WaveSteps:
                 python_cmd(SCRIPTS / "write_user_output.py", "--date", spec.target_date),
                 cwd=PROJECT_ROOT, log_path=self._log(spec, "deliver"),
                 deadline_s=self._deadline("deliver"), stop_fn=None,
-                extra_env=self._tracer(spec).child_env(sp.id))
+                extra_env=self._child_env(self._tracer(spec).child_env(sp.id)))
             sp.set(rc=res.returncode, outcome=res.outcome)
             if not res.ok:
                 sp.status = "timeout" if res.outcome in ("timeout", "stalled") else "fail"
@@ -666,14 +712,19 @@ def breaker_alert_text(provider: str, st: br.BreakerState, detail: str) -> str:
     return f"{head}\nChi tiết: {detail}"
 
 
-def _default_db_probe() -> tuple[bool, str]:
+def _default_db_probe(db_path: Path | None = None) -> tuple[bool, str]:
     from src.db.preflight import probe_write
 
-    p = probe_write()
+    p = probe_write(db_path)
     return p.ok, p.reason
 
 
-def l1_full_gold_short(wave_id: str) -> bool:
+def l1_full_gold_short(
+    wave_id: str,
+    *,
+    task_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> bool:
     """Đợt hỏng có đáng miễn khỏi chuỗi hỏng để tự hạ mức không.
 
     Miễn khi lớp nhận diện đã đủ 100% số bài của đợt: mô hình chạy, bung và nạp
@@ -683,6 +734,8 @@ def l1_full_gold_short(wave_id: str) -> bool:
 
     Args:
         wave_id: Mã đợt vừa FAILED ở bước finish.
+        task_dir: Thư mục chứa packet của đợt (mặc định theo `article_run`).
+        db_path: Đường dẫn `monocle.db` (mặc định theo `resolve_db_path()`).
 
     Returns:
         True khi L1 đủ và Gold thiếu; False trong mọi trường hợp khác (kể cả lỗi
@@ -694,10 +747,11 @@ def l1_full_gold_short(wave_id: str) -> bool:
         from scripts import article_run as ar
         from src.db.preflight import resolve_db_path
 
-        ids = ar.wave_article_ids(wave_id)
+        ids = ar.wave_article_ids(wave_id, task_dir=task_dir)
         if not ids:
             return False
-        conn = sqlite3.connect(f"file:{resolve_db_path().as_posix()}?mode=ro",
+        target_db = Path(db_path) if db_path is not None else resolve_db_path()
+        conn = sqlite3.connect(f"file:{target_db.as_posix()}?mode=ro",
                                uri=True, timeout=10)
         try:
             cov = ar.coverage_of(conn, ids)

@@ -1,4 +1,4 @@
-"""Dinh nghia cau truc du lieu va chot kiem dinh schema cho phan hoi tu LLM."""
+"""Định nghĩa cấu trúc dữ liệu v2-lean và bộ kiểm định schema cho phản hồi từ LLM."""
 
 from __future__ import annotations
 
@@ -13,64 +13,97 @@ try:
 except ImportError:
     HAS_PYDANTIC = False
 
+EVENT_KIND_CODES: tuple[str, ...] = (
+    "EARN", "DIV_CAP", "MA_OWN", "OPS_PROJ", "DEBT_CRED", "REG_LEGAL",
+    "MGMT_GOV", "MACRO_POL", "ANALYST_REC", "MKT_FLOW", "PR_CSR", "OTHER",
+)
+HORIZON_CODES: tuple[str, ...] = ("act", "gui", "rec")
+IMPLICATION_MIN_CHARS = 40
+
+_EVENT_KIND_PATTERN = "^(" + "|".join(EVENT_KIND_CODES) + ")$"
+_HORIZON_PATTERN = "^(" + "|".join(HORIZON_CODES) + ")$"
+
 
 if HAS_PYDANTIC:
     class StructuredAnalysis(BaseModel):
-        """Cau truc du lieu phan tich chuan cho tac vu xu ly van ban va tin tuc."""
+        """Cấu trúc dữ liệu phân tích chuẩn v2-lean cho tin tức tài chính."""
 
-        summary: str = Field(description="Tom tat ngan gon noi dung")
+        summary: str = Field(min_length=1, description="Tóm tắt ngắn gọn nội dung")
         sentiment: str = Field(
             pattern="^(pos|neg|neu)$",
-            description="Sac thai: pos (tich cuc), neg (tieu cuc), neu (trung tinh)",
+            description="Sắc thái: pos (tích cực), neg (tiêu cực), neu (trung tính)",
         )
-        materiality_score: float = Field(
-            ge=0.0,
-            le=1.0,
-            description="Thang diem trong yeu tai chinh 0.0 den 1.0",
+        implication: str = Field(
+            min_length=IMPLICATION_MIN_CHARS,
+            description="Hàm ý tác động tới doanh nghiệp, dòng tiền hoặc thị giá (>= 40 ký tự)",
         )
         key_points: list[str] = Field(
             min_length=1,
-            description="Mang cac luan diem doc lap",
+            description="Mảng các luận điểm độc lập",
+        )
+        event_kind: str | None = Field(
+            default=None,
+            pattern=_EVENT_KIND_PATTERN,
+            description="Mã loại sự kiện tùy chọn theo chuẩn ADR 0024",
+        )
+        horizon: str | None = Field(
+            default=None,
+            pattern=_HORIZON_PATTERN,
+            description="Chân trời thời gian tùy chọn (act, gui, rec)",
         )
 else:
     @dataclass
     class StructuredAnalysis:
-        """Cau truc du lieu phan tich chuan (che do dataclass fallback)."""
+        """Cấu trúc dữ liệu phân tích chuẩn v2-lean (chế độ dataclass fallback)."""
 
         summary: str
         sentiment: str
-        materiality_score: float
+        implication: str
         key_points: list[str]
+        event_kind: str | None = None
+        horizon: str | None = None
 
         def model_dump_json(self, indent: int | None = None) -> str:
-            """Xuat du lieu ra chuoi JSON dinh dang."""
+            """Xuất đối tượng phân tích ra chuỗi JSON định dạng."""
             return json.dumps(asdict(self), ensure_ascii=False, indent=indent)
 
 
 def extract_json_block(text: str) -> str:
-    """Boc tach chuoi JSON tu khoi markdown hoac van ban tho.
+    """Bóc tách chuỗi JSON (object hoặc array) từ khối markdown hoặc văn bản thô.
 
     Args:
-        text: Chuoi van ban tra ve tu mo hinh ngon ngu.
+        text: Chuỗi văn bản trả về từ mô hình ngôn ngữ.
 
     Returns:
-        Chuoi con JSON da lam sach de tien hanh giai ma cu phap.
+        Chuỗi con JSON đã làm sạch để giải mã cú pháp.
     """
-    cleaned = text.strip()
-    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    cleaned = (text or "").strip()
+    match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, re.IGNORECASE)
     if match:
-        return match.group(1).strip()
+        cleaned = match.group(1).strip()
+
+    obj_start = cleaned.find("{")
+    arr_start = cleaned.find("[")
+    candidates = [idx for idx in (obj_start, arr_start) if idx != -1]
+    if not candidates:
+        return cleaned
+
+    start = min(candidates)
+    closer = "}" if cleaned[start] == "{" else "]"
+    end = cleaned.rfind(closer)
+    if end > start:
+        return cleaned[start:end + 1].strip()
     return cleaned
 
 
 def validate_structured_output(raw_output: str) -> StructuredAnalysis | None:
-    """Xac thuc chuoi phan hoi tho theo hop dong du lieu JSON dinh san.
+    """Xác thực chuỗi phản hồi thô theo hợp đồng dữ liệu JSON v2-lean.
 
     Args:
-        raw_output: Chuoi phan hoi tu mo hinh ngon ngu.
+        raw_output: Chuỗi phản hồi từ mô hình ngôn ngữ.
 
     Returns:
-        Doi tuong StructuredAnalysis da xac thuc thanh cong, hoac None neu vi pham.
+        Đối tượng StructuredAnalysis hợp lệ, hoặc None nếu vi phạm hợp đồng.
     """
     json_str = extract_json_block(raw_output)
     try:
@@ -83,8 +116,10 @@ def validate_structured_output(raw_output: str) -> StructuredAnalysis | None:
 
     summary = data.get("summary")
     sentiment = data.get("sentiment")
-    materiality = data.get("materiality_score")
+    implication = data.get("implication")
     key_points = data.get("key_points")
+    event_kind = data.get("event_kind")
+    horizon = data.get("horizon")
 
     if not isinstance(summary, str) or not summary.strip():
         return None
@@ -92,7 +127,7 @@ def validate_structured_output(raw_output: str) -> StructuredAnalysis | None:
     if sentiment not in ("pos", "neg", "neu"):
         return None
 
-    if not isinstance(materiality, (int, float)) or not (0.0 <= float(materiality) <= 1.0):
+    if not isinstance(implication, str) or len(implication.strip()) < IMPLICATION_MIN_CHARS:
         return None
 
     if not isinstance(key_points, list) or len(key_points) == 0:
@@ -101,15 +136,25 @@ def validate_structured_output(raw_output: str) -> StructuredAnalysis | None:
     if not all(isinstance(k, str) and k.strip() for k in key_points):
         return None
 
+    if event_kind is not None and event_kind not in EVENT_KIND_CODES:
+        return None
+
+    if horizon is not None and horizon not in HORIZON_CODES:
+        return None
+
+    normalized = {
+        "summary": summary.strip(),
+        "sentiment": sentiment,
+        "implication": implication.strip(),
+        "key_points": [k.strip() for k in key_points],
+        "event_kind": event_kind,
+        "horizon": horizon,
+    }
+
     if HAS_PYDANTIC:
         try:
-            return StructuredAnalysis.model_validate(data)
+            return StructuredAnalysis.model_validate(normalized)
         except ValidationError:
             return None
 
-    return StructuredAnalysis(
-        summary=summary.strip(),
-        sentiment=sentiment,
-        materiality_score=float(materiality),
-        key_points=[k.strip() for k in key_points],
-    )
+    return StructuredAnalysis(**normalized)

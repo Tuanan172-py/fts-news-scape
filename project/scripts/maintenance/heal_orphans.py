@@ -63,7 +63,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Chỉ đếm, không ghi")
     args = ap.parse_args(argv)
 
-    store = ArticleStore(db_path=load_settings().get("database", {}).get("path", "data/monocle.db"))
+    from src.core.config import resolve_data_path, resolve_db_path
+
+    store = ArticleStore(db_path=str(resolve_db_path()))
     conn = store.connect()
     try:
         l1_titles = {r["article_id"]: r["title"] for r in conn.execute("SELECT article_id, title FROM l1_tasks")}
@@ -74,7 +76,9 @@ def main(argv: list[str]) -> int:
     stat, rebuilt = Counter(), []
     for r in rows:
         try:
-            pkg = json.loads(resolve_project_path(r["package_path"]).read_text(encoding="utf-8"))
+            cand = resolve_data_path(r["package_path"])
+            pkg_path = cand if cand.exists() else resolve_project_path(r["package_path"])
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             stat["thiếu/hỏng work-package"] += 1
             continue

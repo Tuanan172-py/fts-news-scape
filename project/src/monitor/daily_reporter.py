@@ -61,15 +61,15 @@ class DailyReporter:
         users_output_dir: Thư mục chứa các tệp tin CSV bàn giao cho người dùng.
     """
     def __init__(self, db_path: str | None = None, users_output_dir: str | Path | None = None):
-        settings = load_settings()
-        self.db_path = db_path or settings.get("database", {}).get("path", "data/monocle.db")
+        from src.core.config import get_data_paths, resolve_db_path
+
+        self.db_path = db_path or str(resolve_db_path())
         if users_output_dir:
             self.users_output_dir = Path(users_output_dir)
         else:
-            # Tìm users/output: ưu tiên repo root ../users/output, fallback users/output
-            p1 = Path(__file__).resolve().parent.parent.parent.parent / "users" / "output"
+            dp_out = get_data_paths().users_output
             p2 = Path("users/output")
-            self.users_output_dir = p1 if p1.exists() else p2
+            self.users_output_dir = dp_out if dp_out.exists() or not p2.exists() else p2
 
     def _connect_ro(self) -> sqlite3.Connection:
         """Kết nối DB chế độ Read-Only an toàn, không tranh chấp lock."""

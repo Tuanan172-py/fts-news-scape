@@ -11,7 +11,7 @@ from datetime import timedelta
 
 from src.ops import commands, improve, mandate, notify, reports
 from src.ops.breakers import Breakers
-from src.ops.config import OpsPaths
+from src.ops.config import OpsPaths, resolve_paths
 from src.ops.order import PROVIDERS, load_order
 from src.ops.present import alert_card
 from src.ops.probes import (apply_edges, probe_capture, probe_coverage, probe_db, probe_dead_letter,
@@ -19,7 +19,7 @@ from src.ops.probes import (apply_edges, probe_capture, probe_coverage, probe_db
 from src.ops.sensor import cooldown_active, decide, read_pending
 from src.ops.store import ACTIVE_WAVE_STATUSES, OpsStore, iso, now_vn, parse_iso
 from src.ops.supervisor import CaptureSupervisor
-from src.ops.wave_flow import WaveSpec, WaveSteps, _default_db_probe
+from src.ops.wave_flow import WaveSpec, WaveSteps
 
 
 def repair_cap_reason(store: OpsStore, cfg: dict, wave_id: str) -> str | None:
@@ -69,9 +69,12 @@ class OpsDaemon:
         self.store = OpsStore(paths.ops_db, log_dir=paths.log_dir,
                               dedup_minutes=int(cfg["alerts"]["dedup_minutes"]))
         self.breakers = Breakers(self.store, cfg["breaker"])
-        self.steps = WaveSteps(self.store, cfg, paths)
-        from src.core.config import resolve_db_path
-        self.monocle_db = resolve_db_path()
+        from src.core.config import get_data_paths, resolve_db_path
+        dp = get_data_paths(paths.data_dir)
+        self.steps = WaveSteps(self.store, cfg, paths,
+                               task_dir=dp.article_tasks, out_dir=dp.article_outputs)
+        isolated = paths.data_dir.resolve() != resolve_paths().data_dir.resolve()
+        self.monocle_db = dp.db if isolated else resolve_db_path()
         self.supervisor = CaptureSupervisor(self.store, cfg["supervisor"],
                                             self.monocle_db.parent / "capture.lock",
                                             paths.log_dir / "capture.log")
@@ -287,7 +290,7 @@ class OpsDaemon:
         # Thử ghi giành khoá ghi của monocle.db; trong lúc đợt chạy (nhất là lúc nạp DB)
         # phép thử này vừa tranh khoá vừa báo đỏ giả. Preflight của đợt đã thử ghi rồi.
         if not self.store.active_wave():
-            results.append(probe_db(_default_db_probe))
+            results.append(probe_db(self.steps.db_probe))
         results += [probe_disk(self.paths.data_dir, float(self.cfg["wave"]["min_free_gb"])),
                     probe_dead_letter(self.monocle_db, self.store,
                                       int(p["dead_letter_alert_delta"])),

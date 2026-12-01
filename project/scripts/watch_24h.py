@@ -55,8 +55,11 @@ def main(hours: float, out: str) -> int:
 
 
 if __name__ == "__main__":
+    from src.core.config import resolve_data_path
+
     p = argparse.ArgumentParser()
     p.add_argument("--hours", type=float, default=24)
-    p.add_argument("--out", default="data/watch_24h.csv")
+    p.add_argument("--out", default=None)
     a = p.parse_args()
-    sys.exit(main(a.hours, a.out))
+    out = a.out or str(resolve_data_path("watch_24h.csv"))
+    sys.exit(main(a.hours, out))

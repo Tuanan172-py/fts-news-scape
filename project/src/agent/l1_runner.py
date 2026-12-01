@@ -11,6 +11,8 @@ from src.agent.l1_router import (
     CODE_FIRST_PROVIDER, build_code_first_output, build_l1_task_packet, check_l1_dod,
     route_article, write_l1_packet,
 )
+from src.agent.silver_source import read_silver_text
+from src.core.config import resolve_data_path, resolve_project_path
 from src.core.models import now_vn_iso
 
 
@@ -213,6 +215,64 @@ class L1Runner:
         })
         return self.store.get_l1_task(aid)
 
+    def _resolve_body_text(self, aid: str) -> str:
+        """Phân giải nội dung thân bài theo thứ tự ưu tiên: Silver, gói công việc, DB.
+
+        Args:
+            aid: Định danh bài viết (`url_title_hash`).
+
+        Returns:
+            Chuỗi văn bản thân bài đã làm sạch, hoặc chuỗi rỗng khi không tìm thấy.
+        """
+        art = None
+        if hasattr(self.store, "get_by_hash"):
+            try:
+                art = self.store.get_by_hash(aid)
+            except Exception:
+                art = None
+        source_domain = getattr(art, "source_domain", None)
+        published_at = getattr(art, "published_at", None)
+        content_text = getattr(art, "content_text", None)
+
+        text = read_silver_text(source_domain, published_at, aid)
+        if text:
+            return text
+
+        package_path = None
+        conn_fn = getattr(self.store, "_connect_ro", None) or getattr(self.store, "connect", None)
+        if callable(conn_fn):
+            conn = None
+            try:
+                conn = conn_fn()
+                row = conn.execute(
+                    "SELECT package_path FROM work_items WHERE article_id = ? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                if row:
+                    package_path = row["package_path"] if hasattr(row, "keys") else row[0]
+            except Exception:
+                package_path = None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        if package_path:
+            p = Path(package_path)
+            if not p.is_absolute():
+                dp = resolve_data_path(package_path)
+                p = dp if dp.exists() else resolve_project_path(package_path)
+            try:
+                text = (json.loads(p.read_text(encoding="utf-8")) or {}).get("cleaned_text") or ""
+            except (OSError, ValueError):
+                text = ""
+            if text:
+                return text
+
+        return content_text or ""
+
     def ingest_output(self, output: dict | str) -> dict:
         """Tiếp nhận, kiểm tra chuẩn DoD và lưu kết quả từ agent.
 
@@ -240,7 +300,15 @@ class L1Runner:
         # docs/decisions/0003-code-first-l1-delivery.md
 
         title = task.get("title") or ""
-        ok, reasons = check_l1_dod(output, title, self.reg)
+        has_body_entities = any(
+            isinstance(e, dict) and e.get("source") == "body"
+            for e in (output.get("entities") or [])
+        )
+        if has_body_entities:
+            body_text = self._resolve_body_text(aid)
+            ok, reasons = check_l1_dod(output, title, self.reg, body_text=body_text)
+        else:
+            ok, reasons = check_l1_dod(output, title, self.reg)
 
         pm = output.get("processing_metadata") or {}
         self.store.insert_l1_output({

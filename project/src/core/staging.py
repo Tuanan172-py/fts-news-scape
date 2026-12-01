@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.core.config import resolve_project_path
+from src.core.config import resolve_data_path, resolve_project_path
 import json
 import os
 import time
@@ -27,7 +27,8 @@ def ensure_staging_dir(base_dir: str | Path = DEFAULT_STAGING_DIR) -> Path:
     Returns:
         Đối tượng Path của thư mục staging.
     """
-    p = Path(resolve_project_path(base_dir))
+    raw_base = str(base_dir).replace("\\", "/")
+    p = resolve_data_path(base_dir) if (raw_base.startswith("data/") or raw_base == "data") else Path(resolve_project_path(base_dir))
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -166,7 +167,8 @@ def clean_stale_staging(
     Returns:
         Số lượng tệp tạm đã được xóa bỏ thành công.
     """
-    p = Path(staging_dir)
+    raw_dir = str(staging_dir).replace("\\", "/")
+    p = resolve_data_path(staging_dir) if (raw_dir.startswith("data/") or raw_dir == "data") else Path(staging_dir)
     if not p.exists():
         return 0
     now = time.time()

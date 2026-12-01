@@ -14,6 +14,7 @@ sensor:
 
 wave:
   runner: agy
+  agy_model: gemini-4-hydrogen-low
   limit: 100
   batch: 25
   concurrency: 4

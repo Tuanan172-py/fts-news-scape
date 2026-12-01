@@ -357,6 +357,46 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def resolve_qf_target(p_idx: Any, title: str, paragraphs: list[str]) -> str | None:
+    """Phân giải chuỗi văn bản đích để đối chiếu căn cứ nguyên văn cho `quant_facts`.
+
+    Args:
+        p_idx: Chỉ số đoạn văn (`-1` cho tiêu đề, `0..n-1` cho đoạn thân bài).
+        title: Tiêu đề bài viết.
+        paragraphs: Danh sách đoạn văn thân bài của bài viết.
+
+    Returns:
+        Chuỗi văn bản đích hợp lệ để đối chiếu, hoặc None nếu chỉ số không hợp lệ
+        hoặc tiêu đề rỗng khi `p_idx == -1`.
+    """
+    if not _is_int(p_idx):
+        return None
+    if p_idx == -1:
+        return title if bool((title or "").strip()) else None
+    paras = paragraphs or []
+    if 0 <= p_idx < len(paras):
+        return paras[p_idx] or ""
+    return None
+
+
+def eligible_citation_paragraphs(paragraphs: list[str] | None) -> list[str]:
+    """Lọc các đoạn văn duy nhất đủ độ dài trích dẫn theo đúng thứ tự xuất hiện đầu tiên.
+
+    Args:
+        paragraphs: Danh sách đoạn văn của bài viết.
+
+    Returns:
+        Danh sách các đoạn văn không trùng lặp đạt ngưỡng `MIN_CITATION_CHARS`.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in paragraphs or []:
+        if p and len(p) >= MIN_CITATION_CHARS and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
 def validate_record(rec: dict, paragraphs: list[str],
                     counters: dict[str, int] | None = None,
                     title: str = "") -> tuple[dict | None, list[str]]:
@@ -445,7 +485,8 @@ def validate_record(rec: dict, paragraphs: list[str],
     if not isinstance(raw_c, list) or not all(_is_int(x) for x in raw_c):
         errs.append("type:c")
     else:
-        eligible = [n for n, p in enumerate(paragraphs) if len(p) >= MIN_CITATION_CHARS]
+        eligible = {n for n, p in enumerate(paragraphs) if len(p or "") >= MIN_CITATION_CHARS}
+        unique_eligible = eligible_citation_paragraphs(paragraphs)
         for idx in raw_c:
             if idx not in eligible:
                 errs.append(f"range:c:{idx}")
@@ -454,8 +495,11 @@ def validate_record(rec: dict, paragraphs: list[str],
             cited = sorted(set(raw_c))
             if len(cited) != len(raw_c):
                 cnt["dedup_c"] = cnt.get("dedup_c", 0) + 1
-            need = min(C_MIN, len(eligible))
-            if not need <= len(cited) <= C_MAX:
+            need = min(C_MIN, len(unique_eligible))
+            unique_cited = {paragraphs[idx] for idx in cited}
+            if len(unique_cited) < need:
+                errs.append(f"count:c:{len(unique_cited)}")
+            elif len(cited) > C_MAX:
                 errs.append(f"count:c:{len(cited)}")
 
     ek_val: str | None = None
@@ -492,13 +536,8 @@ def validate_record(rec: dict, paragraphs: list[str],
                 if metric_raw not in QF_METRIC_CODES:
                     errs.append(f"enum:qf.metric:{item[1]}")
                     break
-                if p_idx == -1:
-                    target_text: str | None = title or ""
-                elif 0 <= p_idx < len(paragraphs):
-                    target_text = paragraphs[p_idx] or ""
-                else:
-                    target_text = None
-                if target_text is not None and (span_raw in target_text or (p_idx == -1 and not title)):
+                target_text = resolve_qf_target(p_idx, title, paragraphs)
+                if target_text is not None and span_raw in target_text:
                     qf_clean.append([p_idx, metric_raw, span_raw, delta_raw])
                 else:
                     cnt["dropped_ungrounded_qf"] = cnt.get("dropped_ungrounded_qf", 0) + 1

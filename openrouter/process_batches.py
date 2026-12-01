@@ -21,6 +21,21 @@ if str(_CURRENT_DIR) not in sys.path:
 
 import requests
 
+try:
+    from openrouter.schemas import (
+        EVENT_KIND_CODES,
+        HORIZON_CODES,
+        IMPLICATION_MIN_CHARS,
+        extract_json_block,
+    )
+except ImportError:
+    from schemas import (
+        EVENT_KIND_CODES,
+        HORIZON_CODES,
+        IMPLICATION_MIN_CHARS,
+        extract_json_block,
+    )
+
 PACKETS_DIR = _CURRENT_DIR / "packets"
 OUTPUTS_DIR = _CURRENT_DIR / "outputs"
 DEFAULT_MODEL = "stealth/space-bunny-alpha"
@@ -38,26 +53,29 @@ def load_env_key() -> str:
 
 
 SYSTEM_PROMPT = (
-    "Ban la Chuyen vien Phan tich Tai chinh va Du lieu cao cap cua he thong News-Scape.\n"
-    "Doc danh sach cac bai bao tai chinh trong packet va phan tich tung bai.\n"
-    "BAT BUOC: Tra ve DUY NHAT mot mang JSON (JSON Array), moi phan tu co dung schema sau:\n"
+    "Bạn là Chuyên viên Phân tích Tài chính và Dữ liệu cấp cao của hệ thống News-Scape.\n"
+    "Đọc danh sách các bài báo tài chính trong packet và phân tích từng bài theo chuẩn v2-lean.\n"
+    "BẮT BUỘC: Trả về DUY NHẤT một mảng JSON (JSON Array), mỗi phần tử có đúng schema sau:\n"
     "[\n"
     "  {\n"
     '    "i": 0,\n'
-    '    "s": "Tom tat noi dung va ban chat tai chinh cua su kien trong 1-2 cau ngan gon (duoi 50 tu).",\n'
+    '    "s": "Tóm tắt nội dung và bản chất tài chính của sự kiện trong 1-3 câu ngắn gọn.",\n'
     '    "sn": "pos" | "neg" | "neu",\n'
-    '    "ms": 0.85,\n'
-    '    "k": ["Luan diem chinh 1", "Luan diem chinh 2"],\n'
-    '    "c": [0, 1]\n'
+    '    "im": "Hàm ý tác động tới doanh nghiệp, dòng tiền hoặc thị giá (tối thiểu 40 ký tự).",\n'
+    '    "k": ["Luận điểm chính 1", "Luận điểm chính 2"],\n'
+    '    "c": [0, 1],\n'
+    '    "ek": "EARN",\n'
+    '    "hz": "act"\n'
     "  }\n"
     "]\n"
-    "RANG BUOC BAT BIEN:\n"
-    "1. 'i': Chi so bai viet tuong ung voi chi so 'i' trong packet.\n"
-    "2. 'sn' (sentiment): Chi duoc phep la 'pos', 'neg', hoac 'neu'.\n"
-    "3. 'ms' (materiality_score): So thuc tu 0.0 den 1.0 phan anh muc do trong yeu tai chinh.\n"
-    "4. 'k' (key_points): Mang chuoi luan diem dien giai rieng, khong copy nguyen van trich dan.\n"
-    "5. 'c' (citations): Mang so nguyen chi dinh so thu tu cac doan van ban (p) chua chung cu (vd: [0, 1]).\n"
-    "YEU CAU: SUC TICH, khong viet dai dong, duoi 150 token moi bai. Khong them bat ky chu dan nao ngoai mang JSON."
+    "RÀNG BUỘC BẤT BIẾN:\n"
+    "1. 'i': Chỉ số bài viết tương ứng với chỉ số 'i' trong packet.\n"
+    "2. 'sn' (sentiment): Chỉ được phép là 'pos', 'neg', hoặc 'neu'.\n"
+    "3. 'im' (implication): Hàm ý thị trường tiếng Việt có dấu, tối thiểu 40 ký tự.\n"
+    "4. 'k' (key_points): Mảng chuỗi luận điểm diễn giải riêng, không copy nguyên văn trích dẫn.\n"
+    "5. 'c' (citations): Mảng số nguyên chỉ định số thứ tự các đoạn văn bản (p) chứa chứng cứ (vd: [0, 1]).\n"
+    "6. 'ek' và 'hz' là tùy chọn theo chuẩn ADR 0024.\n"
+    "YÊU CẦU: SÚC TÍCH, không thêm bất kỳ chữ dẫn nào ngoài mảng JSON."
 )
 
 
@@ -102,16 +120,19 @@ def send_batch_to_openrouter(
 
 
 def validate_batch_output(raw_output: str, expected_count: int) -> tuple[bool, list[dict[str, Any]], str]:
-    """Kiem tra tinh hop le cua mang JSON ket qua tra ve tu mo hinh."""
+    """Kiểm tra tính hợp lệ của mảng JSON kết quả chuẩn v2-lean trả về từ mô hình.
+
+    Args:
+        raw_output: Chuỗi đầu ra thô từ mô hình.
+        expected_count: Số bài kỳ vọng trong lô.
+
+    Returns:
+        Bộ ba `(đủ_ngưỡng, danh_sách_bản_ghi_hợp_lệ, ghi_chú)`.
+    """
     if not raw_output:
         return False, [], "Du lieu phan hoi rong"
 
-    cleaned = raw_output.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[-1]
-        if cleaned.endswith("```"):
-            cleaned = cleaned.rsplit("\n", 1)[0]
-        cleaned = cleaned.strip()
+    cleaned = extract_json_block(raw_output)
 
     try:
         data = json.loads(cleaned)
@@ -127,40 +148,57 @@ def validate_batch_output(raw_output: str, expected_count: int) -> tuple[bool, l
     if not isinstance(data, list):
         return False, [], "Du lieu tra ve khong phai la mang JSON (Array)"
 
-    valid_records = []
+    valid_records: list[dict[str, Any]] = []
     for item in data:
         if not isinstance(item, dict):
             continue
         idx = item.get("i")
-        summary = item.get("s")
-        sentiment = item.get("sn")
-        score = item.get("ms")
-        key_points = item.get("k")
-        citations = item.get("c")
+        summary = item.get("s") if "s" in item else item.get("summary")
+        sentiment = item.get("sn") if "sn" in item else item.get("sentiment")
+        implication = item.get("im") if "im" in item else item.get("implication")
+        key_points = item.get("k") if "k" in item else item.get("key_points")
+        citations = item.get("c") if "c" in item else item.get("citations")
+        event_kind = item.get("ek") if "ek" in item else item.get("event_kind")
+        horizon = item.get("hz") if "hz" in item else item.get("horizon")
 
-        if idx is None or not isinstance(summary, str):
+        if idx is None or not isinstance(summary, str) or not summary.strip():
             continue
         if sentiment not in ("pos", "neg", "neu"):
-            sentiment = "neu"
-        if not isinstance(score, (int, float)):
-            score = 0.5
-        score = max(0.0, min(1.0, float(score)))
+            continue
+        if not isinstance(implication, str) or len(implication.strip()) < IMPLICATION_MIN_CHARS:
+            continue
+        if not isinstance(key_points, list) or len(key_points) == 0:
+            continue
+        if not all(isinstance(k, str) and k.strip() for k in key_points):
+            continue
+        if not isinstance(citations, list) or not all(
+            isinstance(c, int) and not isinstance(c, bool) for c in citations
+        ):
+            continue
+        if event_kind is not None and event_kind not in EVENT_KIND_CODES:
+            continue
+        if horizon is not None and horizon not in HORIZON_CODES:
+            continue
 
-        if not isinstance(key_points, list):
-            key_points = [summary]
-        if not isinstance(citations, list):
-            citations = [0]
-
-        valid_records.append({
+        rec: dict[str, Any] = {
             "i": idx,
-            "summary": summary,
+            "summary": summary.strip(),
             "sentiment": sentiment,
-            "materiality_score": score,
-            "key_points": key_points,
+            "implication": implication.strip(),
+            "key_points": [k.strip() for k in key_points],
             "citations": citations,
-        })
+        }
+        if event_kind is not None:
+            rec["event_kind"] = event_kind
+        if horizon is not None:
+            rec["horizon"] = horizon
+        valid_records.append(rec)
 
-    is_full = len(valid_records) >= int(expected_count * 0.8)
+    is_full = (
+        bool(valid_records) and len(valid_records) >= max(1, int(expected_count * 0.8))
+        if expected_count > 0
+        else bool(valid_records)
+    )
     note = f"Nhan {len(valid_records)}/{expected_count} ban ghi hop le"
     return is_full, valid_records, note
 

@@ -45,6 +45,7 @@ BAODAUTU_HTML = (
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
     db = str(tmp_path / "t.db")
     store = ArticleStore(db_path=db)
     a = Article(url="https://vietnambiz.vn/bai-test-123.htm",
@@ -263,6 +264,7 @@ def test_dry_run_writes_nothing(env):
 
 def test_find_bronze_picks_latest(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
     h = "a" * 64
     for day in ("20260901", "20260907"):
         d = tmp_path / "data" / "raw_html" / "vietnambiz.vn" / day
@@ -280,6 +282,7 @@ def test_find_bronze_rejects_error_page_artifact(tmp_path, monkeypatch):
     trong trang 404/500 ra làm content_text của bài.
     """
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
     h = "c" * 64
     d = tmp_path / "data" / "raw_html" / "vietnambiz.vn" / "20260917"
     d.mkdir(parents=True)

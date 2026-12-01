@@ -11,8 +11,11 @@ import yaml
 
 from loguru import logger as _LOG
 
+from src.core.config import resolve_asset
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENTITIES_JSON = PROJECT_ROOT / "data" / "entities" / "entities.json"
+_INIT_ENTITIES_JSON = PROJECT_ROOT / "data" / "entities" / "entities.json"
+ENTITIES_JSON = _INIT_ENTITIES_JSON
 USERS_DIR = PROJECT_ROOT / "config" / "entities" / "users"
 MANIFEST_YAML = PROJECT_ROOT / "config" / "entities" / "manifest.yaml"
 CONTEXT_GUARDS_YAML = PROJECT_ROOT / "config" / "entities" / "aliases" / "_context_guards.yaml"
@@ -802,11 +805,16 @@ def _build_fallback_entities() -> list[dict]:
     return out
 
 
-@lru_cache(maxsize=1)
-def load_registry() -> EntityRegistry:
-    """Nạp và khởi tạo thể hiện EntityRegistry dùng chung từ tệp dữ liệu chuẩn."""
-    if ENTITIES_JSON.exists():
-        entities = json.loads(ENTITIES_JSON.read_text(encoding="utf-8"))["entities"]
+def _resolve_entities_json() -> Path:
+    if Path(ENTITIES_JSON) != _INIT_ENTITIES_JSON:
+        return Path(ENTITIES_JSON)
+    return resolve_asset("entities/entities.json")
+
+
+@lru_cache(maxsize=4)
+def _load_registry_cached(entities_key: str, users_key: str, manifest_key: str) -> EntityRegistry:
+    if entities_key:
+        entities = json.loads(Path(entities_key).read_text(encoding="utf-8"))["entities"]
     else:
         entities = _build_fallback_entities()
     reg = EntityRegistry(entities)                 # dựng index trước
@@ -814,3 +822,18 @@ def load_registry() -> EntityRegistry:
     reg.subscriptions = subs
     reg.subscription_warnings = warnings
     return reg
+
+
+def load_registry() -> EntityRegistry:
+    """Nạp và khởi tạo thể hiện EntityRegistry dùng chung từ tệp dữ liệu chuẩn."""
+    ep = _resolve_entities_json()
+    entities_key = str(ep.resolve()) if ep.exists() else ""
+    return _load_registry_cached(
+        entities_key,
+        str(Path(USERS_DIR).resolve()),
+        str(Path(MANIFEST_YAML).resolve()),
+    )
+
+
+load_registry.cache_clear = _load_registry_cached.cache_clear
+load_registry.cache_info = _load_registry_cached.cache_info

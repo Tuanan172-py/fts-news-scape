@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.agent.prefix import prefix_hash              # noqa: E402
+from src.core.config import get_data_paths             # noqa: E402
 from src.core.stdio import force_utf8_stdio            # noqa: E402
 from src.db.preflight import probe_write, resolve_db_path  # noqa: E402
 from src.ops import pipeline_spec, trace as tracing      # noqa: E402
@@ -38,10 +39,30 @@ force_utf8_stdio()
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PROJECT_ROOT.parent
 SCRIPTS = PROJECT_ROOT / "scripts"
-TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
-OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
-L1_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_l1"
-GOLD_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs"
+_INIT_TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
+_INIT_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_article"
+_INIT_L1_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs_l1"
+_INIT_GOLD_OUT_DIR = PROJECT_ROOT / "data" / "agent_outputs"
+TASK_DIR = _INIT_TASK_DIR
+OUT_DIR = _INIT_OUT_DIR
+L1_OUT_DIR = _INIT_L1_OUT_DIR
+GOLD_OUT_DIR = _INIT_GOLD_OUT_DIR
+
+
+def _task_dir() -> Path:
+    return Path(TASK_DIR) if Path(TASK_DIR) != _INIT_TASK_DIR else get_data_paths().article_tasks
+
+
+def _out_dir() -> Path:
+    return Path(OUT_DIR) if Path(OUT_DIR) != _INIT_OUT_DIR else get_data_paths().article_outputs
+
+
+def _l1_out_dir() -> Path:
+    return Path(L1_OUT_DIR) if Path(L1_OUT_DIR) != _INIT_L1_OUT_DIR else get_data_paths().l1_outputs
+
+
+def _gold_out_dir() -> Path:
+    return Path(GOLD_OUT_DIR) if Path(GOLD_OUT_DIR) != _INIT_GOLD_OUT_DIR else get_data_paths().gold_outputs
 PYTHON = sys.executable
 FINISH_STEPS = pipeline_spec.finish_steps()
 # Cùng ngưỡng với tỷ lệ hỏng mười phần trăm của bước bung bản ghi.
@@ -160,7 +181,7 @@ def conductor_program(manifest: dict, *, concurrency: int) -> str:
     """
     batches = [{"id": b["batch_id"], "path": b["path"], "n": b["n"],
                 "windows": b["windows"]} for b in manifest["batches"]]
-    out_dir = str(OUT_DIR).replace("\\", "\\\\")
+    out_dir = str(_out_dir()).replace("\\", "\\\\")
     warm_block = "" if len(batches) < 2 else f"""const WARM = {json.dumps(warm_packet(), ensure_ascii=False)};
 
 // Một lượt gọi tí hon đi trước để ghi bộ nhớ đệm cho phần tiền tố tĩnh, rồi MỌI lô
@@ -263,10 +284,10 @@ def pending_batches(wave: str) -> tuple[list[str], list[str]]:
     Returns:
         Cặp danh sách mã lô đã có đầu ra và mã lô còn thiếu.
     """
-    packets = sorted(glob.glob(str(TASK_DIR / f"article_{wave}_*.task.json")))
+    packets = sorted(glob.glob(str(_task_dir() / f"article_{wave}_*.task.json")))
     ids = [Path(p).name.replace(".task.json", "") for p in packets]
-    have = {Path(p).name.replace(".output.json", "")
-            for p in glob.glob(str(OUT_DIR / "*.output.json"))}
+    out_dir = _out_dir()
+    have = {i for i in ids if (out_dir / f"{i}.output.json").exists()}
     return [i for i in ids if i in have], [i for i in ids if i not in have]
 
 
@@ -285,9 +306,10 @@ def missing_indices(batch_id: str) -> tuple[list[str], dict, dict]:
     """
     from src.agent.article_contract import parse_and_validate
 
-    packet_path = TASK_DIR / f"{batch_id}.task.json"
-    map_path = TASK_DIR / f"{batch_id}.map.json"
-    out_path = OUT_DIR / f"{batch_id}.output.json"
+    task_dir = _task_dir()
+    packet_path = task_dir / f"{batch_id}.task.json"
+    map_path = task_dir / f"{batch_id}.map.json"
+    out_path = _out_dir() / f"{batch_id}.output.json"
     if not (packet_path.exists() and map_path.exists()):
         return [], {}, {}
     packet = json.loads(packet_path.read_text(encoding="utf-8"))
@@ -299,7 +321,12 @@ def missing_indices(batch_id: str) -> tuple[list[str], dict, dict]:
     return [i for i in mapping.get("index", {}) if i not in have], packet, mapping
 
 
-def wave_received_ids(wave: str) -> set[str]:
+def wave_received_ids(
+    wave: str,
+    *,
+    task_dir: Path | None = None,
+    out_dir: Path | None = None,
+) -> set[str]:
     """Thu tập định danh bài đã nhận được bản ghi hợp lệ ở bất kỳ lô nào của đợt.
 
     Bài thiếu ở lô gốc nhưng đã có trong lô vá vẫn là bài đã nhận. Chỉ nhìn lô gốc
@@ -307,26 +334,54 @@ def wave_received_ids(wave: str) -> set[str]:
 
     Args:
         wave: Mã đợt.
+        task_dir: Thư mục chứa packet của đợt (mặc định dùng `_task_dir()`).
+        out_dir: Thư mục chứa đầu ra mô hình (mặc định dùng `_out_dir()`).
 
     Returns:
         Tập định danh bài có bản ghi trong đầu ra của mô hình.
     """
     from src.agent.article_contract import parse_and_validate
 
+    resolved_task_dir = Path(task_dir) if task_dir is not None else _task_dir()
+    resolved_out_dir = Path(out_dir) if out_dir is not None else _out_dir()
     got: set[str] = set()
-    for p in glob.glob(str(TASK_DIR / f"article_{wave}_*.map.json")):
+    for p in glob.glob(str(resolved_task_dir / f"article_{wave}_*.map.json")):
         batch_id = Path(p).name.replace(".map.json", "")
-        out_path = OUT_DIR / f"{batch_id}.output.json"
+        out_path = resolved_out_dir / f"{batch_id}.output.json"
         if not out_path.exists():
             continue
         index = json.loads(Path(p).read_text(encoding="utf-8")).get("index") or {}
-        packet_path = TASK_DIR / f"{batch_id}.task.json"
+        packet_path = resolved_task_dir / f"{batch_id}.task.json"
         if not packet_path.exists():
             continue
         packet = json.loads(packet_path.read_text(encoding="utf-8"))
         parsed = parse_and_validate(out_path.read_text(encoding="utf-8"), packet)
         got |= {index[str(i)] for i in parsed.records if str(i) in index}
     return got
+
+
+def _resolve_runner(runner_type: str, model_override: str | None = None):
+    """Khởi tạo đối tượng runner và tiêu đề hiển thị theo cấu hình mô hình hiệu lực.
+
+    Args:
+        runner_type: Loại runner (`agy` hoặc `openrouter`).
+        model_override: Mã mô hình ghi đè từ cờ `--model` nếu có.
+
+    Returns:
+        Bộ đôi `(runner, tiêu_đề_hiển_thị)`.
+    """
+    if runner_type == "agy":
+        from src.agent.agy_runner import AgyRunner
+
+        runner = AgyRunner(model=model_override)
+        runner.resolve_model()
+        return runner, f"AGY RUNNER ({runner.model})"
+    if runner_type == "openrouter":
+        from src.agent.openrouter_runner import OpenRouterRunner
+
+        runner = OpenRouterRunner(model=model_override) if model_override else OpenRouterRunner()
+        return runner, f"OPENROUTER RUNNER ({runner.model})"
+    raise ValueError(f"Runner không hợp lệ: {runner_type}")
 
 
 def cmd_repair(args: argparse.Namespace) -> int:
@@ -345,12 +400,13 @@ def cmd_repair(args: argparse.Namespace) -> int:
         Mã thoát 0 khi có việc để vá hoặc không còn gì thiếu, 2 khi chưa có đầu ra.
     """
     from scripts.article_pack import fresh_wave_paragraphs, write_packet
-    from src.agent.article_contract import MIN_CITATION_CHARS
+    from src.agent.article_contract import eligible_citation_paragraphs
 
     def _eligible(paras: list) -> int:
-        return sum(1 for p in (paras or []) if len(p or "") >= MIN_CITATION_CHARS)
+        return len(eligible_citation_paragraphs(paras or []))
 
-    packets = sorted(glob.glob(str(TASK_DIR / f"article_{args.wave}_*.task.json")))
+    task_dir = _task_dir()
+    packets = sorted(glob.glob(str(task_dir / f"article_{args.wave}_*.task.json")))
     if not packets:
         print(f"Không có packet nào của đợt {args.wave}.")
         return 2
@@ -413,10 +469,12 @@ def cmd_repair(args: argparse.Namespace) -> int:
         missing = fresh
         total_missing += len(missing)
         arts = {str(a.get("i")): a for a in (packet.get("a") or [])}
+        orig_pub = mapping.get("published_at") or {}
         items: list[dict] = []
         index: dict[str, str] = {}
         tier: dict[str, int] = {}
         reason: dict[str, str] = {}
+        published_at: dict[str, str] = {}
         for new_i, old_i in enumerate(missing):
             src = arts.get(old_i) or {}
             paras = fresh_paras.get(mapping["index"][old_i]) or src.get("p", [])
@@ -424,15 +482,17 @@ def cmd_repair(args: argparse.Namespace) -> int:
             index[str(new_i)] = mapping["index"][old_i]
             tier[str(new_i)] = (mapping.get("tier") or {}).get(old_i, 2)
             reason[str(new_i)] = (mapping.get("reason") or {}).get(old_i, "")
+            published_at[str(new_i)] = str(orig_pub.get(str(old_i)) or "")
 
         seq = 1
-        while (TASK_DIR / f"{batch_id}_r{seq:02d}.task.json").exists():
+        while (task_dir / f"{batch_id}_r{seq:02d}.task.json").exists():
             seq += 1
         rid = f"{batch_id}_r{seq:02d}"
         new_map = {"batch_id": rid, "wave": args.wave,
                    "created_at": datetime.now().isoformat(timespec="seconds"),
-                   "index": index, "tier": tier, "reason": reason}
-        rpath, _mpath, budget = write_packet(rid, items, new_map, TASK_DIR)
+                   "index": index, "tier": tier, "reason": reason,
+                   "published_at": published_at}
+        rpath, _mpath, budget = write_packet(rid, items, new_map, task_dir)
         repairs.append({"batch_id": rid, "path": str(rpath), "n": len(items),
                         "windows": budget["windows"], "from": batch_id})
 
@@ -469,13 +529,14 @@ def cmd_repair(args: argparse.Namespace) -> int:
     total_refresh = 0
     for batch_id, stale in sorted(stale_by_batch.items()):
         try:
-            origin_map = json.loads((TASK_DIR / f"{batch_id}.map.json")
+            origin_map = json.loads((task_dir / f"{batch_id}.map.json")
                                     .read_text(encoding="utf-8"))
         except (OSError, ValueError):
             origin_map = {}
         for chunk_start in range(0, len(stale), 25):
             chunk = stale[chunk_start:chunk_start + 25]
-            items, index, tier, reason = [], {}, {}, {}
+            orig_pub = origin_map.get("published_at") or {}
+            items, index, tier, reason, published_at = [], {}, {}, {}, {}
             for new_i, (old_i, src) in enumerate(chunk):
                 items.append({"i": new_i, "t": src.get("t", ""),
                               "p": fresh_paras[(origin_map.get("index") or {}).get(
@@ -484,17 +545,19 @@ def cmd_repair(args: argparse.Namespace) -> int:
                 index[str(new_i)] = article_id
                 tier[str(new_i)] = (origin_map.get("tier") or {}).get(str(old_i), 2)
                 reason[str(new_i)] = (origin_map.get("reason") or {}).get(str(old_i), "")
+                published_at[str(new_i)] = str(orig_pub.get(str(old_i)) or "")
                 claimed.add(article_id)
             total_refresh += len(items)
             seq = 1
-            while (TASK_DIR / f"{batch_id}_r{seq:02d}.task.json").exists():
+            while (task_dir / f"{batch_id}_r{seq:02d}.task.json").exists():
                 seq += 1
             rid = f"{batch_id}_r{seq:02d}"
             new_map = {"batch_id": rid, "wave": args.wave,
                        "created_at": datetime.now().isoformat(timespec="seconds"),
                        "index": index, "tier": tier, "reason": reason,
+                       "published_at": published_at,
                        "kind": "refresh"}
-            rpath, _mpath, budget = write_packet(rid, items, new_map, TASK_DIR)
+            rpath, _mpath, budget = write_packet(rid, items, new_map, task_dir)
             repairs.append({"batch_id": rid, "path": str(rpath), "n": len(items),
                             "windows": budget["windows"], "from": batch_id + " (làm mới)"})
     total_missing += total_refresh
@@ -511,7 +574,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
 
     manifest = {"wave": args.wave, "articles": total_missing, "batches": repairs}
     program = conductor_program(manifest, concurrency=len(repairs))
-    prog_path = TASK_DIR / f"wave_{args.wave}.repair.ts"
+    prog_path = task_dir / f"wave_{args.wave}.repair.ts"
     prog_path.write_text(program, encoding="utf-8")
     if getattr(args, "runner", "dsh") in ("agy", "openrouter"):
         runner_type = getattr(args, "runner", "dsh")
@@ -519,15 +582,10 @@ def cmd_repair(args: argparse.Namespace) -> int:
         print("-" * 84)
         print(f"RUNNER {runner_type.upper()} ĐÃ CHỌN — thực thi tự động gói vá:")
         print("-" * 84)
-        if runner_type == "agy":
-            from src.agent.agy_runner import AgyRunner
-            runner = AgyRunner()
-        else:
-            from src.agent.openrouter_runner import OpenRouterRunner
-            runner = OpenRouterRunner()
+        runner, _title = _resolve_runner(runner_type, getattr(args, "model", None))
 
         concurrency = min(len(repairs), args.concurrency or 2)
-        res = runner.run_wave(manifest, OUT_DIR, concurrency=concurrency)
+        res = runner.run_wave(manifest, _out_dir(), concurrency=concurrency)
         print(f"Hoàn tất gói vá: {res['batches_ok']}/{res['batches_total']} lô đạt OK, "
               f"trích xuất {res['items_extracted']} bài, {res['total_tokens']:,} tokens.")
         for r in res.get("results", []):
@@ -636,7 +694,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
     concurrency = args.concurrency or len(manifest["batches"])
     program = conductor_program(manifest, concurrency=concurrency)
-    prog_path = TASK_DIR / f"wave_{args.wave}.conductor.ts"
+    prog_path = _task_dir() / f"wave_{args.wave}.conductor.ts"
     prog_path.write_text(program, encoding="utf-8")
 
     if getattr(args, "runner", "dsh") in ("agy", "openrouter"):
@@ -647,8 +705,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         print("-" * 84)
         if args.analyze:
             return cmd_analyze(args)
+        model_hint = f" --model {args.model}" if getattr(args, "model", None) else ""
         print(f"  Để chạy phân tích các lô qua {runner_type}, gõ lệnh:")
-        print(f"    python scripts/article_run.py --wave {args.wave} --runner {runner_type} --analyze")
+        print(f"    python scripts/article_run.py --wave {args.wave} --runner {runner_type}{model_hint} --analyze")
         print()
         print("  Sau khi hoàn tất, nạp CSDL bằng lệnh:")
         print(f"    python scripts/article_run.py --wave {args.wave} --finish")
@@ -677,21 +736,15 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     Returns:
         Mã thoát 0 khi mọi lô đạt yêu cầu, 1 khi có lô thất bại, 2 khi thiếu manifest.
     """
-    manifest_path = TASK_DIR / f"wave_{args.wave}.json"
+    manifest_path = _task_dir() / f"wave_{args.wave}.json"
     if not manifest_path.exists():
         print(f"❌ Không tìm thấy manifest của đợt: {manifest_path}. Chạy chuẩn bị trước.")
         return 2
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     runner_type = getattr(args, "runner", "dsh")
-    if runner_type == "openrouter":
-        from src.agent.openrouter_runner import OpenRouterRunner
-        runner = OpenRouterRunner()
-        title = "OPENROUTER RUNNER (stealth/space-bunny-alpha)"
-    elif runner_type == "agy":
-        from src.agent.agy_runner import AgyRunner
-        runner = AgyRunner()
-        title = "AGY RUNNER (gemini-3.8-flash-low)"
+    if runner_type in ("agy", "openrouter"):
+        runner, title = _resolve_runner(runner_type, getattr(args, "model", None))
     else:
         print(f"❌ --analyze chỉ chạy với --runner agy hoặc openrouter, nhận '{runner_type}'. "
               "Runner dsh chạy qua chương trình điều phối wave_<mã>.conductor.ts.")
@@ -701,7 +754,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     print("=" * 84)
     print(f" 🤖  BẮT ĐẦU PHÂN TÍCH {title} (WAVE {args.wave}) — CONCURRENCY {concurrency}")
     print("=" * 84)
-    res = runner.run_wave(manifest, OUT_DIR, concurrency=concurrency)
+    res = runner.run_wave(manifest, _out_dir(), concurrency=concurrency)
     print(f"Hoàn tất: {res['batches_ok']}/{res['batches_total']} lô đạt OK, "
           f"trích xuất {res['items_extracted']} bài, {res['total_tokens']:,} tokens.")
     for r in res.get("results", []):
@@ -741,7 +794,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
     # Neo quy kết chi phí vào đúng thời điểm đóng gói đợt. Lấy mốc rộng hơn sẽ gộp
     # nhầm những phiên DSH không liên quan đang mở song song và thổi phồng con số
     # token mỗi bài lên hàng trăm lần.
-    manifest_path = TASK_DIR / f"wave_{args.wave}.json"
+    manifest_path = _task_dir() / f"wave_{args.wave}.json"
     manifest = {}
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -787,7 +840,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
     # đầy những lỗi không thuộc đợt.
     if "ingest" in steps:
         failed = []
-        for script, out_dir in (("l1_ingest.py", L1_OUT_DIR), ("agent_ingest.py", GOLD_OUT_DIR)):
+        for script, out_dir in (("l1_ingest.py", _l1_out_dir()), ("agent_ingest.py", _gold_out_dir())):
             files = sorted(glob.glob(str(out_dir / f"article_{args.wave}_*.output.json")))
             if not files:
                 failed.append(f"không có tệp đầu ra nào của đợt trong {out_dir.name}/ "
@@ -897,7 +950,7 @@ def fail_banner(wave: str, reasons: list[str], next_cmd: str) -> None:
     print("=" * 84)
 
 
-def wave_article_ids(wave: str) -> list[str]:
+def wave_article_ids(wave: str, *, task_dir: Path | None = None) -> list[str]:
     """Thu tập định danh bài của một đợt từ các bảng ánh xạ trên đĩa.
 
     Bảng ánh xạ của lô vá trỏ về đúng những bài của lô gốc, nên lấy hợp của mọi bảng
@@ -905,12 +958,14 @@ def wave_article_ids(wave: str) -> list[str]:
 
     Args:
         wave: Mã đợt.
+        task_dir: Thư mục chứa packet của đợt (mặc định dùng `_task_dir()`).
 
     Returns:
         Danh sách định danh bài đã khử trùng lặp, theo thứ tự ổn định.
     """
+    resolved_task_dir = Path(task_dir) if task_dir is not None else _task_dir()
     ids: dict[str, None] = {}
-    for p in sorted(glob.glob(str(TASK_DIR / f"article_{wave}_*.map.json"))):
+    for p in sorted(glob.glob(str(resolved_task_dir / f"article_{wave}_*.map.json"))):
         mapping = json.loads(Path(p).read_text(encoding="utf-8"))
         for aid in (mapping.get("index") or {}).values():
             ids[str(aid)] = None
@@ -998,8 +1053,7 @@ def cmd_where(_args: argparse.Namespace) -> int:
     Returns:
         Mã thoát 0 khi DB ghi được, 1 khi không.
     """
-    from src.users.compile import DEFAULT_OUTPUT_ROOT
-
+    dp = get_data_paths()
     probe = probe_write()
     print("=" * 84)
     print(" 📍  HỢP ĐỒNG ĐƯỜNG DẪN — ARTICLE LANE")
@@ -1011,10 +1065,10 @@ def cmd_where(_args: argparse.Namespace) -> int:
     print(f"DB ghi        : {'✅ ' if probe.ok else '❌ '}{probe.reason}")
     if not probe.ok:
         print(f"                {probe.hint()}")
-    print(f"packet đợt    : {TASK_DIR}")
-    print(f"đầu ra mô hình: {OUT_DIR}")
-    print(f"bàn giao      : {PROJECT_ROOT / 'data' / 'state' / 'HANDOFF-latest.md'}")
-    print(f"giao hàng     : {DEFAULT_OUTPUT_ROOT}  (gốc kho, không nằm trong project/)")
+    print(f"packet đợt    : {_task_dir()}")
+    print(f"đầu ra mô hình: {_out_dir()}")
+    print(f"bàn giao      : {dp.state / 'HANDOFF-latest.md'}")
+    print(f"giao hàng     : {dp.users_output}")
     print("preset DSH    : news-scape-conductor, quyền workspace-write")
     print("=" * 84)
     return 0 if probe.ok else 1
@@ -1061,7 +1115,9 @@ def main(argv=None) -> int:
     ap.add_argument("--min-coverage", type=float, default=MIN_COVERAGE,
                     help="Tỷ lệ bài tối thiểu của đợt phải vào DB ở mỗi lớp")
     ap.add_argument("--runner", choices=["dsh", "agy", "openrouter"], default="dsh",
-                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 3.8 Flash Low), hoặc 'openrouter' (stealth/space-bunny-alpha)")
+                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 4 Hydrogen Low), hoặc 'openrouter' (stealth/space-bunny-alpha)")
+    ap.add_argument("--model", default=None,
+                    help="Ghi đè mã mô hình cho runner (ưu tiên hơn MONOCLE_AGY_MODEL và ops.yaml)")
     ap.add_argument("--exclude-file",
                     help="Tệp định danh bài không được đóng gói (ops_daemon giữ chỗ)")
     ap.add_argument("--analyze", action="store_true",
@@ -1085,7 +1141,7 @@ def main(argv=None) -> int:
 
     from src.ops import manual
 
-    manifest_exists = (TASK_DIR / f"wave_{args.wave}.json").exists()
+    manifest_exists = (_task_dir() / f"wave_{args.wave}.json").exists()
     phase = ("finish" if args.finish else "repair" if args.repair else
              "analyze" if args.analyze and manifest_exists else "prepare")
     gate = manual.begin(args.wave, args.mode, phase, args.runner, force=args.force,
@@ -1100,7 +1156,8 @@ def main(argv=None) -> int:
     if gate.store is not None and phase == "prepare" and not args.exclude_file:
         held = gate.exclude_ids()
         if held:
-            excl = TASK_DIR / f"exclude_{args.wave}.txt"
+            excl = _task_dir() / f"exclude_{args.wave}.txt"
+            excl.parent.mkdir(parents=True, exist_ok=True)
             excl.write_text("\n".join(sorted(held)), encoding="utf-8")
             args.exclude_file = str(excl)
     rc = 1
@@ -1126,7 +1183,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         Mã thoát của nửa đã chạy.
     """
     if args.analyze and not args.finish and not args.repair and not args.resume:
-        manifest_path = TASK_DIR / f"wave_{args.wave}.json"
+        manifest_path = _task_dir() / f"wave_{args.wave}.json"
         if not manifest_path.exists():
             return cmd_prepare(args)
         return cmd_analyze(args)

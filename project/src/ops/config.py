@@ -18,11 +18,11 @@ DEFAULTS: dict[str, Any] = {
                "age_rule_hours": [6, 22],
                "flush_windows": ["07:15-07:45", "12:15-12:45", "15:15-15:45", "17:15-17:45"],
                "lookback_days": 1},
-    "wave": {"runner": "agy", "limit": 100, "batch": 50, "concurrency": 2,
-             "max_repair_rounds": 2, "max_attempts_per_article": 2, "cooldown_minutes": 30,
-             "progress_silence_minutes": 25, "min_free_gb": 5,
+    "wave": {"runner": "agy", "agy_model": "gemini-4-hydrogen-low", "limit": 100, "batch": 50,
+             "concurrency": 2, "max_repair_rounds": 2, "max_attempts_per_article": 2,
+             "cooldown_minutes": 30, "progress_silence_minutes": 25, "min_free_gb": 5,
              "deadlines_minutes": {"preflight": 2, "prepare": 5, "analyze": 45,
-                                   "repair": 25, "finish": 30}},
+                                   "repair": 25, "finish": 30, "deliver": 10}},
     "autonomy": {"demote_after_failures": 2, "max_order_days": 30, "renew_when_days_left": 7,
                  "renew_min_clean_streak": 5},
     "control_room": {"enabled": True, "port": 8787},
@@ -105,7 +105,7 @@ class OpsPaths:
     harness_db: Path
 
 
-def resolve_paths(data_dir: Path | None = None) -> OpsPaths:
+def resolve_paths(data_dir: Path | str | None = None) -> OpsPaths:
     """Dựng tập đường dẫn vận hành từ `MONOCLE_DATA_DIR` hoặc thư mục chỉ định.
 
     Args:
@@ -117,10 +117,25 @@ def resolve_paths(data_dir: Path | None = None) -> OpsPaths:
     Raises:
         RuntimeError: Khi thư mục dữ liệu nằm trong OneDrive hoặc SharePoint.
     """
-    d = Path(data_dir or os.environ.get("MONOCLE_DATA_DIR", r"C:\data\news-scape"))
+    from src.core.config import resolve_harness_db
+
+    explicit_dir = str(data_dir).strip() if data_dir is not None else ""
+    env_data = (os.environ.get("MONOCLE_DATA_DIR") or "").strip()
+    raw_dir = explicit_dir or env_data or r"C:\data\news-scape"
+    d = Path(raw_dir).resolve()
     low = str(d).lower()
     if "onedrive" in low or "sharepoint" in low:
         raise RuntimeError(f"Thư mục dữ liệu vận hành {d} nằm trong OneDrive/SharePoint.")
+    has_env_harness = bool(
+        (os.environ.get("MONOCLE_HARNESS_DB") or "").strip()
+        or (os.environ.get("HARNESS_DB_PATH") or "").strip()
+    )
+    if explicit_dir:
+        harness_db = resolve_harness_db(data_dir=d)
+    elif has_env_harness or env_data:
+        harness_db = resolve_harness_db()
+    else:
+        harness_db = resolve_harness_db(data_dir=d)
     return OpsPaths(
         data_dir=d,
         ops_db=d / "ops.db",
@@ -132,7 +147,7 @@ def resolve_paths(data_dir: Path | None = None) -> OpsPaths:
         standing_order=d / "agy_standing_order.yaml",
         secrets_file=d / "secrets" / "ops.env",
         # Thư mục chỉ định tường minh (kiểm thử) thì KPI ghi vào đó, không đụng DB thật.
-        harness_db=(PROJECT_ROOT.parent / "harness.db") if data_dir is None else d / "harness.db",
+        harness_db=harness_db,
     )
 
 

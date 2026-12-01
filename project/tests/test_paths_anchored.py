@@ -12,6 +12,7 @@ def test_duong_dan_xuat_va_thong_bao_neo_vao_goc_du_an(tmp_path, monkeypatch):
     from src.export import csv_export, silver_manifest
     from src.notifier.file_notify import FileNotifier
 
+    monkeypatch.delenv("MONOCLE_DATA_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
     assert PROJECT_ROOT in csv_export._auto_name(True, None).parents
     assert PROJECT_ROOT in silver_manifest._auto_name(True, None).parents

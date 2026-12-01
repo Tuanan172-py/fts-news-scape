@@ -102,10 +102,12 @@ def request_structured_completion(
     """Gui yeu cau suy luan va kiem dinh tinh hop le cua schema dau ra."""
     active_client = client or get_router_client()
     default_sys = (
-        "Ban la chuyen vien phan tich du lieu. "
-        "BAT BUOC tra ve duy nhat 1 JSON object hop le theo cau truc: "
-        '{"summary": str, "sentiment": "pos"|"neg"|"neu", "materiality_score": float, "key_points": [str]}. '
-        "Khong them bat ky loi dan hoac ky tu thua ngoai JSON."
+        "Bạn là chuyên viên phân tích dữ liệu tài chính. "
+        "BẮT BUỘC trả về duy nhất 1 JSON object hợp lệ theo chuẩn v2-lean: "
+        '{"summary": str, "sentiment": "pos"|"neg"|"neu", '
+        '"implication": str (>=40 ký tự), "key_points": [str], '
+        '"event_kind": str | null, "horizon": "act"|"gui"|"rec" | null}. '
+        "Không thêm bất kỳ lời dẫn hoặc ký tự thừa ngoài JSON."
     )
     messages = [
         {"role": "system", "content": system_prompt or default_sys},

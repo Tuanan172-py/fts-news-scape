@@ -403,13 +403,17 @@ def write_silver(silver: dict, base_dir: str = "data/silver") -> str:
     Returns:
         Đường dẫn tới tệp tin Silver JSON đã lưu.
     """
+    from src.core.config import resolve_data_path
+
+    raw_base = str(base_dir).replace("\\", "/")
+    resolved_base = str(resolve_data_path(base_dir)) if raw_base.startswith("data/") or raw_base == "data" else str(base_dir)
     domain = silver.get("domain") or "unknown"
     yyyymmdd = ""
     if silver.get("built_from_raw_path"):
         parts = silver["built_from_raw_path"].replace("\\", "/").split("/")
         if len(parts) >= 2:
             yyyymmdd = parts[-2]
-    directory = os.path.join(base_dir, domain, yyyymmdd or "unknown-date")
+    directory = os.path.join(resolved_base, domain, yyyymmdd or "unknown-date")
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{silver['article_id']}.json")
     _atomic_write(path, json.dumps(silver, ensure_ascii=False, indent=2).encode("utf-8"))

@@ -70,17 +70,26 @@ def _find_bronze(domain: str, url_title_hash: str,
     backfill sau sẽ bóc nội dung TRANG LỖI ra làm nội dung bài. Thiếu sidecar thì chấp
     nhận (artifact cũ hoặc đặt tay).
     """
-    hits = sorted(glob.glob(os.path.join(raw_dir, domain, "*",
-                                         f"{url_title_hash}.html")))
-    for html_path in reversed(hits):      # bản mới nhất trước
-        meta_path = html_path[:-len(".html")] + ".meta.json"
-        try:
-            status = json.loads(
-                Path(meta_path).read_text(encoding="utf-8")).get("capture_status")
-        except (OSError, ValueError):
-            return html_path              # không có/không đọc được sidecar → tin file
-        if status in ("ok", "partial"):
-            return html_path
+    from src.core.config import resolve_data_path
+
+    search_dirs = [str(resolve_data_path(raw_dir))]
+    if not Path(raw_dir).is_absolute():
+        cwd_dir = os.path.abspath(raw_dir)
+        if cwd_dir not in search_dirs:
+            search_dirs.append(cwd_dir)
+
+    for base in search_dirs:
+        hits = sorted(glob.glob(os.path.join(base, domain, "*",
+                                             f"{url_title_hash}.html")))
+        for html_path in reversed(hits):      # bản mới nhất trước
+            meta_path = html_path[:-len(".html")] + ".meta.json"
+            try:
+                status = json.loads(
+                    Path(meta_path).read_text(encoding="utf-8")).get("capture_status")
+            except (OSError, ValueError):
+                return html_path              # không có/không đọc được sidecar → tin file
+            if status in ("ok", "partial"):
+                return html_path
     return None
 
 

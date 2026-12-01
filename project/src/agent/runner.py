@@ -10,7 +10,7 @@ from loguru import logger
 
 from src.agent.dod import check_dod, verify_preconditions
 from src.agent.packet import build_task_packet, write_packet
-from src.core.config import resolve_project_path
+from src.core.config import get_data_paths, resolve_data_path, resolve_project_path
 from src.core.models import now_vn_iso
 from src.handoff.catalog import Catalog
 
@@ -24,22 +24,33 @@ class AgentRunner:
         task_dir: Thư mục lưu trữ các tệp gói công việc JSON.
     """
 
-    def __init__(self, store, *, task_dir: str = "data/agent_tasks"):
+    def __init__(self, store, *, task_dir: str | Path | None = None):
         """Khởi tạo bộ điều phối AgentRunner.
 
         Args:
             store: Kho lưu trữ cơ sở dữ liệu.
-            task_dir: Thư mục lưu trữ tệp gói công việc. Mặc định 'data/agent_tasks'.
+            task_dir: Thư mục lưu trữ tệp gói công việc. Mặc định phân giải theo `DataPaths.agent_tasks`.
         """
         self.store = store
         self.catalog = Catalog(store)
-        self.task_dir = task_dir
+        if task_dir is None:
+            self.task_dir = str(get_data_paths().agent_tasks)
+        else:
+            raw_norm = str(task_dir).replace("\\", "/")
+            if not Path(task_dir).is_absolute() and (raw_norm == "data" or raw_norm.startswith("data/")):
+                self.task_dir = str(resolve_data_path(task_dir))
+            else:
+                self.task_dir = str(task_dir)
 
     # -- helpers --------------------------------------------------------------
     @staticmethod
     def _load_work_package(package_path: str) -> dict:
-        # resolve_project_path: doc duoc ca ban tuong doi moi lan ban tuyet doi cu trong DB
-        return json.loads(resolve_project_path(package_path).read_text(encoding="utf-8"))
+        p = resolve_data_path(package_path)
+        if not p.exists():
+            alt = resolve_project_path(package_path)
+            if alt.exists():
+                p = alt
+        return json.loads(p.read_text(encoding="utf-8"))
 
     def _work_item_for(self, article_id: str) -> dict | None:
         """Lấy bản ghi công việc gần nhất tương ứng với mã bài viết.
@@ -86,8 +97,7 @@ class AgentRunner:
         content = silver_text or article.content_text or article.title or ""
         raw_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
-        project_root = Path(__file__).resolve().parents[2]
-        wp_dir = project_root / "data" / "work_packages"
+        wp_dir = get_data_paths().work_packages
         wp_dir.mkdir(parents=True, exist_ok=True)
         wp_file = wp_dir / f"{article_id}.json"
 

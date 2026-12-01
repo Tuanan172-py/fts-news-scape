@@ -12,9 +12,20 @@ from pathlib import Path
 
 from loguru import logger
 
-from src.core.config import resolve_project_path
+from src.core.config import resolve_data_path, resolve_project_path
 from src.core.stdio import force_utf8_stdio
 from src.pipeline.run import process_meta
+
+_INIT_RESOLVE_PROJECT_PATH = resolve_project_path
+
+
+def _resolve_op_path(path: str) -> Path:
+    if resolve_project_path is not _INIT_RESOLVE_PROJECT_PATH:
+        return resolve_project_path(path)
+    raw = str(path).replace("\\", "/")
+    if raw.startswith("data/") or raw == "data":
+        return resolve_data_path(path)
+    return resolve_project_path(path)
 
 force_utf8_stdio()
 
@@ -69,7 +80,7 @@ def iter_meta_paths(raw_dir: str = "data/raw_html") -> list[str]:
     Returns:
         Danh sách đường dẫn các tệp siêu dữ liệu.
     """
-    root = Path(raw_dir)
+    root = _resolve_op_path(raw_dir)
     if not root.exists():
         return []
     return sorted(str(p) for p in root.rglob("*.meta.json"))
@@ -123,9 +134,9 @@ def rederive_incremental(
     if persist:
         store.normalize_silver_failure_keys()
 
-    raw_path_res = str(resolve_project_path(raw_dir))
-    silver_path_res = str(resolve_project_path(silver_dir))
-    package_path_res = str(resolve_project_path(package_dir))
+    raw_path_res = str(_resolve_op_path(raw_dir))
+    silver_path_res = str(_resolve_op_path(silver_dir))
+    package_path_res = str(_resolve_op_path(package_dir))
 
     print(f"[derive] Quét thư mục Bronze '{raw_dir}' (watermark={watermark or 'bắt đầu'})...", flush=True)
     all_paths = iter_meta_paths(raw_path_res)

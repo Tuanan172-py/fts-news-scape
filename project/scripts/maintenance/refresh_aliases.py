@@ -12,9 +12,6 @@ from src.core.stdio import force_utf8_stdio
 
 force_utf8_stdio()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENTITIES_JSON = PROJECT_ROOT / "data" / "entities" / "entities.json"
-
 # type thực thể -> khoá nhóm trong _load_all_domain_aliases()
 _TYPE_TO_GROUP = {
     "INDUSTRY_GICS1": "industries", "INDUSTRY_GICS2": "industries", "INDUSTRY_GICS3": "industries",
@@ -32,8 +29,11 @@ def main(argv: list[str]) -> int:
     # import muộn: build_entities kéo theo pandas, chỉ cần hàm nạp yaml
     from scripts.build_entities import _load_all_domain_aliases
 
+    from src.core.config import get_data_paths
+
     groups = _load_all_domain_aliases()
-    doc = json.loads(ENTITIES_JSON.read_text(encoding="utf-8"))
+    entities_file = get_data_paths().entities_json
+    doc = json.loads(entities_file.read_text(encoding="utf-8"))
 
     changed = 0
     for e in doc["entities"]:
@@ -67,7 +67,7 @@ def main(argv: list[str]) -> int:
             changed += 1
 
     if changed and not args.dry_run:
-        ENTITIES_JSON.write_text(
+        entities_file.write_text(
             json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"{'DRY-RUN ' if args.dry_run else ''}cập nhật: {changed} thực thể")
     print("Lưu ý: entities.csv/xlsx chỉ được sinh lại bởi scripts/build_entities.py "

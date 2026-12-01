@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.core.config import resolve_project_path
+from src.core.config import resolve_data_path, resolve_db_path, resolve_project_path
 import csv
 import sqlite3
 from collections import Counter
@@ -12,7 +12,7 @@ from pathlib import Path
 from src.core.models import VN_TZ
 from src.core.staging import safe_atomic_write
 
-DB_PATH = "data/monocle.db"
+_INIT_RESOLVE_PROJECT_PATH = resolve_project_path
 EXPORT_DIR = "data/exports"
 
 # Thứ tự cột trong CSV.
@@ -27,7 +27,7 @@ def _date_prefix(iso: str) -> str:
     return (iso or "")[:10]
 
 
-def query_rows(db_path: str = DB_PATH, *, today: bool = False,
+def query_rows(db_path: str | Path | None = None, *, today: bool = False,
                days: int | None = None, domains: list[str] | None = None,
                with_symbols: bool = False, limit: int | None = None) -> list:
     """Truy vấn các dòng dữ liệu bài viết theo tiêu chí lọc chỉ định.
@@ -44,12 +44,13 @@ def query_rows(db_path: str = DB_PATH, *, today: bool = False,
         Danh sách các dòng bản ghi sqlite3.Row tương ứng.
     """
     # Mở mode read-only an toàn để không cạnh tranh lock với writer
-    resolved_db = Path(db_path).resolve()
+    actual_db = db_path if db_path is not None else resolve_db_path()
+    resolved_db = Path(actual_db).resolve()
     if resolved_db.exists():
         uri_path = f"file:{resolved_db.as_posix()}?mode=ro"
         con = sqlite3.connect(uri_path, uri=True, timeout=30.0)
     else:
-        con = sqlite3.connect(db_path, timeout=30.0)
+        con = sqlite3.connect(str(actual_db), timeout=30.0)
     con.row_factory = sqlite3.Row
     rows = list(con.execute(
         "SELECT * FROM articles ORDER BY fetched_at DESC, id DESC"))
@@ -101,10 +102,15 @@ def write_csv(rows: list, out_path: Path) -> Path:
 def _auto_name(today: bool, days: int | None) -> Path:
     stamp = f"{datetime.now(VN_TZ):%Y%m%d}"
     suffix = "-today" if today else (f"-{days}d" if days else "")
-    return Path(resolve_project_path(EXPORT_DIR)) / f"articles-{stamp}{suffix}.csv"
+    base = (
+        Path(resolve_project_path(EXPORT_DIR))
+        if resolve_project_path is not _INIT_RESOLVE_PROJECT_PATH
+        else resolve_data_path(EXPORT_DIR)
+    )
+    return base / f"articles-{stamp}{suffix}.csv"
 
 
-def export(*, db_path: str = DB_PATH, today: bool = False, days: int | None = None,
+def export(*, db_path: str | Path | None = None, today: bool = False, days: int | None = None,
            domains: list[str] | None = None, with_symbols: bool = False,
            limit: int | None = None, out: str | None = None,
            verbose: bool = False) -> tuple[Path, int]:

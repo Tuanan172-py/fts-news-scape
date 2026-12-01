@@ -28,10 +28,13 @@ def _iter_sources(source: str, reverse: bool = True):
     Returns:
         Danh sách đường dẫn tệp JSON đã sắp xếp.
     """
-    pats = [os.path.join(source, "*", "*", "*.json")]
+    from src.core.config import get_data_paths, resolve_data_path
+
+    resolved_src = str(resolve_data_path(source)) if str(source).replace("\\", "/").startswith("data/") else source
+    pats = [os.path.join(resolved_src, "*", "*", "*.json")]
     files = [f for p in pats for f in glob.glob(p)]
-    if not files and source != "data/silver":
-        files = glob.glob(os.path.join("data/silver", "*", "*", "*.json"))
+    if not files and str(source).replace("\\", "/") != "data/silver":
+        files = glob.glob(os.path.join(str(get_data_paths().silver), "*", "*", "*.json"))
 
     def _mtime(f: str) -> float:
         try:
@@ -75,7 +78,9 @@ def main(argv=None) -> int:
     else:
         limit = 50
 
-    db_path = load_settings().get("database", {}).get("path", "data/monocle.db")
+    from src.core.config import resolve_db_path
+
+    db_path = str(resolve_db_path())
     store = ArticleStore(db_path=db_path)
     runner = L1Runner(store)
 

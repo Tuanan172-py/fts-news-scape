@@ -8,17 +8,28 @@ from datetime import timedelta
 
 from src.ops.store import OpsStore, iso, now_vn, parse_iso
 
-OK, TIMEOUT, NETWORK, QUOTA, AUTH, EMPTY, FATAL = (
-    "OK", "TIMEOUT", "NETWORK", "QUOTA", "AUTH", "EMPTY", "FATAL")
+OK, TIMEOUT, NETWORK, QUOTA, AUTH, MODEL_INVALID, PROVIDER_UNAVAILABLE, EMPTY, FATAL = (
+    "OK", "TIMEOUT", "NETWORK", "QUOTA", "AUTH", "MODEL_INVALID", "PROVIDER_UNAVAILABLE",
+    "EMPTY", "FATAL")
 
 # Thứ tự nghiêm trọng khi gộp nhiều lô về một lớp lỗi của cả đợt.
-SEVERITY_ORDER = (AUTH, QUOTA, NETWORK, TIMEOUT, EMPTY, FATAL, OK)
-PROVIDER_CLASSES = (AUTH, QUOTA, NETWORK, TIMEOUT, EMPTY)
+SEVERITY_ORDER = (
+    AUTH, MODEL_INVALID, PROVIDER_UNAVAILABLE, QUOTA, NETWORK, TIMEOUT, EMPTY, FATAL, OK)
+PROVIDER_CLASSES = (
+    AUTH, MODEL_INVALID, PROVIDER_UNAVAILABLE, QUOTA, NETWORK, TIMEOUT, EMPTY)
 
 _PATTERNS: list[tuple[str, re.Pattern]] = [
     (AUTH, re.compile(r"\b40[13]\b|unauthenticated|unauthori[sz]ed|permission[_ ]denied|"
                       r"not logged in|login required|please log ?in|re-?authenticate|"
                       r"invalid[_ ]credentials|token (?:has )?expired|đăng nhập", re.I)),
+    (MODEL_INVALID, re.compile(
+        r"invalid model selection|not recognized as a known model|unknown model|"
+        r"unsupported model|model[_ ]not[_ ]found|mô hình khởi tạo.*không khớp|"
+        r"không có mô hình hợp lệ", re.I)),
+    (PROVIDER_UNAVAILABLE, re.compile(
+        r"provider[_ ]unavailable|lỗi khởi chạy tiến trình agy|executable not found|"
+        r"winerror 2|cannot find the file specified|"
+        r"is not recognized as an internal or external command|no such file or directory", re.I)),
     (QUOTA, re.compile(r"\b429\b|resource[_ ]exhausted|quota|rate[_ ]?limit|hạn mức", re.I)),
     (NETWORK, re.compile(r"getaddrinfo|name resolution|connection (?:reset|refused|aborted|error)|"
                          r"connecterror|network is unreachable|no route to host|"
@@ -43,7 +54,7 @@ def classify(text: str) -> str:
         text: stderr, thông điệp lỗi hoặc đuôi nhật ký.
 
     Returns:
-        Một trong AUTH, QUOTA, NETWORK, TIMEOUT, EMPTY, FATAL.
+        Một trong AUTH, MODEL_INVALID, PROVIDER_UNAVAILABLE, QUOTA, NETWORK, TIMEOUT, EMPTY, FATAL.
     """
     for cls, pat in _PATTERNS:
         if pat.search(text or ""):
@@ -200,7 +211,7 @@ class Breakers:
                                   if s.last_class == cls or s.state == "HALF_OPEN" else 1)
         s.last_class = cls
         minutes: int | None
-        if cls == AUTH:
+        if cls in (AUTH, MODEL_INVALID, PROVIDER_UNAVAILABLE):
             trip, minutes = True, None
         elif cls == QUOTA:
             trip, minutes = True, int(self.cfg.get("quota_open_minutes", 300))

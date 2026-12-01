@@ -231,6 +231,11 @@ def verify_preconditions(work_package: dict, *, check_integrity: bool = True) ->
         want = work_package.get("raw_sha256", "")
         if raw_path:
             p = Path(raw_path)
+            if not p.is_file() and not p.is_absolute():
+                from src.core.config import resolve_data_path, resolve_project_path
+
+                cand = resolve_data_path(raw_path)
+                p = cand if cand.is_file() else resolve_project_path(raw_path)
             if not p.is_file():
                 reasons.append(f"precondition: raw missing {raw_path}")
             else:

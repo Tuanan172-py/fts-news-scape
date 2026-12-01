@@ -11,7 +11,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from src.core.config import resolve_project_path, to_project_relative
+from src.core.config import resolve_data_dir, resolve_data_path, resolve_project_path, to_project_relative
 from src.handoff.catalog import Catalog
 from src.handoff.contract_validator import validate as schema_validate
 from src.handoff.work_package import WorkPackageBuilder, write_package
@@ -53,7 +53,10 @@ def process_meta(store, meta_path: str, *, silver_dir: str = "data/silver",
     """
     meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
     raw_path = meta.get("html_path", "")
-    resolved_raw = resolve_project_path(raw_path) if raw_path else None
+    resolved_raw = None
+    if raw_path:
+        cand = resolve_data_path(raw_path)
+        resolved_raw = cand if cand.exists() else resolve_project_path(raw_path)
     if not resolved_raw or not resolved_raw.exists():
         return {"article_id": meta.get("url_title_hash"), "ok": False,
                 "reason": "raw_missing", "state": "raw_missing"}
@@ -104,7 +107,12 @@ def process_meta(store, meta_path: str, *, silver_dir: str = "data/silver",
     package = WorkPackageBuilder().build(silver, meta, state,
                                          published_at=published_at,
                                          scraper_version=SCRAPER_VERSION)
-    package_path = to_project_relative(write_package(package, base_dir=package_dir))
+    written_pkg = Path(write_package(package, base_dir=package_dir))
+    try:
+        rel = written_pkg.resolve().relative_to(resolve_data_dir().resolve()).as_posix()
+        package_path = f"data/{rel}"
+    except ValueError:
+        package_path = to_project_relative(written_pkg)
 
     # 4) Validate (hard gate) + enqueue — held nếu silver HOẶC package không hợp lệ
     ok, errors = schema_validate(package, "work-package-v1")

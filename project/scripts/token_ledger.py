@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.agent.prefix import cached_prefix_tokens    # noqa: E402
+from src.core.config import get_data_paths, resolve_harness_db  # noqa: E402
 from src.core.stdio import force_utf8_stdio          # noqa: E402
 from src.telemetry.dsh_usage import (                # noqa: E402
     is_peak,
@@ -31,17 +32,43 @@ from src.telemetry.dsh_usage import (                # noqa: E402
 
 force_utf8_stdio()
 
-HARNESS_DB = os.path.join(
+_INIT_FILE = os.path.abspath(__file__)
+_INIT_HARNESS_DB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "harness.db",
 )
+HARNESS_DB = _INIT_HARNESS_DB
 
 # Mô tả đợt nằm cạnh packet; đọc từ đây để biết một đợt có bao nhiêu LƯỢT GỌI
 # worker, thay vì suy từ số phiên DSH vốn gồm cả phiên Conductor.
-TASK_DIR = os.path.join(
+_INIT_TASK_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data", "agent_tasks", "article",
 )
+TASK_DIR = _INIT_TASK_DIR
+
+
+def _harness_db(db_path: str | None = None) -> str:
+    if db_path is not None and str(db_path) != _INIT_HARNESS_DB:
+        return str(db_path)
+    if str(HARNESS_DB) != _INIT_HARNESS_DB:
+        return str(HARNESS_DB)
+    return str(resolve_harness_db())
+
+
+def _task_dir() -> str:
+    if str(TASK_DIR) != _INIT_TASK_DIR:
+        return str(TASK_DIR)
+    return str(get_data_paths().article_tasks)
+
+
+def _article_out_dir() -> str:
+    if os.path.abspath(__file__) != _INIT_FILE:
+        return os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "data", "agent_outputs_article",
+        )
+    return str(get_data_paths().article_outputs)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS token_ledger (
@@ -106,7 +133,7 @@ def worker_calls(wave: str | None) -> int | None:
     """
     if not wave:
         return None
-    path = os.path.join(TASK_DIR, f"wave_{wave}.json")
+    path = os.path.join(_task_dir(), f"wave_{wave}.json")
     try:
         with open(path, encoding="utf-8") as f:
             m = json.load(f) or {}
@@ -152,7 +179,7 @@ def cache_shortfall(cache_read: int, n_sessions: int, prefix_tokens: int,
     return expected, max(0, expected - max(0, cache_read))
 
 
-def connect(db_path: str = HARNESS_DB) -> sqlite3.Connection:
+def connect(db_path: str | None = None) -> sqlite3.Connection:
     """Mở kết nối sổ cái và bảo đảm lược đồ bảng đã tồn tại.
 
     Args:
@@ -161,7 +188,7 @@ def connect(db_path: str = HARNESS_DB) -> sqlite3.Connection:
     Returns:
         Kết nối SQLite đã sẵn sàng dùng.
     """
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(_harness_db(db_path))
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     conn.commit()
@@ -199,7 +226,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     since = args.since if args.since is not None else time.time() - args.window_min * 60
     workers_only = getattr(args, "workers_only", False)
 
-    manifest_path = os.path.join(TASK_DIR, f"wave_{args.wave}.json") if getattr(args, "wave", None) else None
+    manifest_path = os.path.join(_task_dir(), f"wave_{args.wave}.json") if getattr(args, "wave", None) else None
     is_agy = getattr(args, "source", None) == "agy"
     if not is_agy and manifest_path and os.path.exists(manifest_path):
         try:
@@ -213,10 +240,7 @@ def cmd_append(args: argparse.Namespace) -> int:
 
     if is_runner_meta:
         provider = "agy" if is_agy else "openrouter"
-        out_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "data", "agent_outputs_article"
-        )
+        out_dir = _article_out_dir()
         meta_files = glob.glob(os.path.join(out_dir, f"article_{args.wave}_*.meta.json"))
         if not meta_files:
             print(f"⚠️  Không tìm thấy tệp meta nào của {provider} cho đợt {args.wave}. Không ghi gì.")
@@ -507,7 +531,7 @@ def main(argv=None) -> int:
         Mã thoát của lệnh con được chọn.
     """
     ap = argparse.ArgumentParser(description="Sổ cái token đọc số thật từ runtime DSH")
-    ap.add_argument("--db", default=HARNESS_DB, help="Đường dẫn harness.db")
+    ap.add_argument("--db", default=None, help="Đường dẫn harness.db")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("init", help="Tạo bảng token_ledger")

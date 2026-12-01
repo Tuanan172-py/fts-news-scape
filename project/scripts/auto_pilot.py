@@ -18,7 +18,8 @@ import sys
 from pathlib import Path
 
 # Thêm đường dẫn project vào sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_INIT_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = _INIT_PROJECT_ROOT
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -149,10 +150,19 @@ def run_gold_pipeline(date: str | None = None, limit: int = 10, mini_batch: int 
     run_cmd([PYTHON_EXEC, "scripts/agent_export.py", "--date", target_date,
              "--limit", str(limit), "--mini-batch", str(mini_batch)])
 
+    from src.core.config import get_data_paths
+
+    if Path(PROJECT_ROOT) != _INIT_PROJECT_ROOT:
+        tasks_dir = Path(PROJECT_ROOT) / "data" / "agent_tasks"
+        outputs_dir = Path(PROJECT_ROOT) / "data" / "agent_outputs"
+    else:
+        dp = get_data_paths()
+        tasks_dir = dp.agent_tasks
+        outputs_dir = dp.gold_outputs
     task_batches = sorted(glob.glob(
-        str(PROJECT_ROOT / "data" / "agent_tasks" / "batch_*.task.json")))
+        str(tasks_dir / "batch_*.task.json")))
     if not task_batches:
-        print("ℹ️ [AutoPilot] Không có batch Gold nào đang chờ trong data/agent_tasks/.")
+        print(f"ℹ️ [AutoPilot] Không có batch Gold nào đang chờ trong {tasks_dir}.")
         return 0
 
     if max_batches > 0 and len(task_batches) > max_batches:
@@ -171,7 +181,7 @@ def run_gold_pipeline(date: str | None = None, limit: int = 10, mini_batch: int 
     done = 0
     for b_path in task_batches:
         b_name = os.path.basename(b_path)
-        out_path = PROJECT_ROOT / "data" / "agent_outputs" / \
+        out_path = outputs_dir / \
             b_name.replace(".task.json", ".output.json")
         if out_path.exists():
             print(f"⏩ [AutoPilot] Bỏ qua {b_name}, output đã tồn tại.")
@@ -204,7 +214,7 @@ def run_gold_pipeline(date: str | None = None, limit: int = 10, mini_batch: int 
     if done:
         try:
             run_cmd([PYTHON_EXEC, "scripts/agent_ingest.py",
-                     str(PROJECT_ROOT / "data" / "agent_outputs")])
+                     str(outputs_dir)])
             run_cmd([PYTHON_EXEC, "scripts/write_user_output.py", "--date", target_date])
         except CommandFailed as e:
             failures.append(str(e))

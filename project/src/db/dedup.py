@@ -6,9 +6,11 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 
 from loguru import logger
 
+from src.core.config import resolve_data_path
 from src.core.models import normalize_title, sha256_hash
 from src.db import registry
 from src.db.store import ArticleStore
@@ -29,7 +31,12 @@ class DedupCache:
         self._migrate_legacy_json(legacy_json_path)
 
     def _migrate_legacy_json(self, path: str) -> None:
-        if not path or not os.path.exists(path):
+        if not path:
+            return
+        raw_norm = str(path).replace("\\", "/")
+        if not Path(path).is_absolute() and (raw_norm == "data" or raw_norm.startswith("data/")):
+            path = str(resolve_data_path(path))
+        if not os.path.exists(path):
             return
         try:
             with open(path, encoding="utf-8") as f:

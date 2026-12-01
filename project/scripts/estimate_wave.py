@@ -20,14 +20,25 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.core.config import get_data_paths, resolve_harness_db  # noqa: E402
 from src.core.stdio import force_utf8_stdio            # noqa: E402
 from src.telemetry.dsh_usage import billed_usd, is_peak, load_pricing   # noqa: E402
 
 force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
-HARNESS_DB = PROJECT_ROOT.parent / "harness.db"
+_INIT_TASK_DIR = PROJECT_ROOT / "data" / "agent_tasks" / "article"
+_INIT_HARNESS_DB = PROJECT_ROOT.parent / "harness.db"
+TASK_DIR = _INIT_TASK_DIR
+HARNESS_DB = _INIT_HARNESS_DB
+
+
+def _task_dir() -> Path:
+    return Path(TASK_DIR) if Path(TASK_DIR) != _INIT_TASK_DIR else get_data_paths().article_tasks
+
+
+def _harness_db() -> Path:
+    return Path(HARNESS_DB) if Path(HARNESS_DB) != _INIT_HARNESS_DB else resolve_harness_db()
 
 
 def load_manifest(wave: str | None) -> dict | None:
@@ -39,12 +50,13 @@ def load_manifest(wave: str | None) -> dict | None:
     Returns:
         Từ điển mô tả đợt, hoặc None khi không tìm thấy.
     """
+    task_dir = _task_dir()
     if wave:
-        p = TASK_DIR / f"wave_{wave}.json"
+        p = task_dir / f"wave_{wave}.json"
         if not p.exists():
             return None
         return json.loads(p.read_text(encoding="utf-8"))
-    files = sorted(glob.glob(str(TASK_DIR / "wave_*.json")), key=os.path.getmtime)
+    files = sorted(glob.glob(str(task_dir / "wave_*.json")), key=os.path.getmtime)
     if not files:
         return None
     return json.loads(Path(files[-1]).read_text(encoding="utf-8"))
@@ -59,9 +71,10 @@ def actual_from_ledger(wave: str) -> dict | None:
     Returns:
         Từ điển số đo thật, hoặc None khi đợt chưa có dòng sổ cái.
     """
-    if not HARNESS_DB.exists():
+    hdb = _harness_db()
+    if not hdb.exists():
         return None
-    conn = sqlite3.connect(str(HARNESS_DB))
+    conn = sqlite3.connect(str(hdb))
     conn.row_factory = sqlite3.Row
     try:
         row = conn.execute(
