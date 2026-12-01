@@ -85,8 +85,8 @@ def main(argv: list[str]) -> int:
 
     if done_aids and not args.no_archive:
         from src.agent.archive import archive_completed_tasks
-        archived_cnt = archive_completed_tasks(done_aids, args.task_dir)
-        print(f"📦 archived: {archived_cnt}/{len(done_aids)} task packets → {args.task_dir}/archive/")
+        archived_cnt = archive_completed_tasks(done_aids, task_dir)
+        print(f"📦 archived: {archived_cnt}/{len(done_aids)} task packets → {task_dir}/archive/")
 
     print(f"\ningested: done={done} failed={failed}")
     allow_partial = bool(args.allow_partial or os.environ.get("OPS_ALLOW_PARTIAL_INGEST") == "1")

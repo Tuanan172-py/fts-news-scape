@@ -10,20 +10,31 @@ from pathlib import Path
 
 from loguru import logger
 
+from src.agent.article_contract import (
+    POLARITY_NORMALIZE,
+    PR_NOISE_EVENT_KINDS,
+    TIME_MAP,
+    compute_catalyst_score,
+    safe_catalyst_score,
+    unwrap_sentiment,
+)
 from src.agent.entities import _fold
 from src.core.models import VN_TZ
 from src.core.staging import safe_atomic_write
 from src.export import checkpoint as ckpt
 from src.export.radar_sheet import radar_rows
 from src.export.xlsx_delivery import write_delivery_xlsx
-from src.users.compile import DEFAULT_OUTPUT_ROOT
+from src.users.compile import DEFAULT_OUTPUT_ROOT, resolve_output_root
 
 _GATED_SQL = """
 SELECT a.url_title_hash AS article_id, a.title, a.url, a.source_domain,
        a.published_at, a.fetched_at,
        a.content_text, a.symbols, a.categories,
        l1.output_json AS l1_json, l1.l1_source AS l1_source,
-       ag.output_json AS agent_json
+       ag.output_json AS agent_json,
+       cm.cluster_id AS story_id,
+       cm.role AS story_role,
+       sc.n_sources AS story_n_sources
 FROM articles a
 JOIN l1_outputs l1 ON l1.article_id = a.url_title_hash AND l1.dod_pass = 1
 LEFT JOIN (
@@ -33,6 +44,8 @@ LEFT JOIN (
           WHERE dod_pass = 1 GROUP BY article_id) latest
       ON latest.id = o.id
 ) ag ON ag.article_id = a.url_title_hash
+LEFT JOIN cluster_members cm ON cm.article_id = a.url_title_hash
+LEFT JOIN story_clusters sc ON sc.cluster_id = cm.cluster_id
 """
 
 FINAL_COLUMNS = [
@@ -47,9 +60,11 @@ FINAL_COLUMNS = [
     # Giá trị của cặp này nằm ở nhãn LLM_ONLY: đó chính là phần mô hình thấy mà từ
     # điển cứng không thấy, gồm thương hiệu con, ngành suy ra từ ngữ cảnh và chủ đề vĩ mô.
     "intent_llm", "intent_code", "intent_source",
+    "event_kind", "horizon", "catalyst_score", "ent_sentiment",
+    "quant_facts", "story_id", "story_n_sources",
 ]
 
-MASTER_COLUMNS = FINAL_COLUMNS + ["l1_source", "noise_signals"]
+MASTER_COLUMNS = FINAL_COLUMNS + ["l1_source", "noise_signals", "quant_facts_json"]
 
 # Thứ tự ưu tiên đọc: tin gấp lên trước. Giá trị lạ/rỗng xuống cuối.
 _TIME_RANK = {"urgent": 0, "today": 1, "this_week": 2, "this_month": 3, "archive": 4}
@@ -63,6 +78,14 @@ _SAFE = re.compile(r"[^0-9A-Za-z._-]")
 
 def _safe_name(name: str) -> str:
     return _SAFE.sub("_", str(name)) or "_unknown_user"
+
+
+def _normalize_time_sensitivity(ag: dict) -> str:
+    """Chuẩn hóa độ nhạy thời gian từ khóa `time_sensitivity` hoặc khóa gọn `ts`."""
+    raw = str(ag.get("time_sensitivity") or ag.get("ts") or "").strip()
+    if not raw:
+        return ""
+    return TIME_MAP.get(raw.lower(), raw)
 
 
 def _loads(s):
@@ -145,20 +168,32 @@ class UserOutputWriter:
         enabled: Tập hợp tài khoản người dùng được kích hoạt nhận tin.
     """
 
-    def __init__(self, store, registry, *, output_root: str | Path = DEFAULT_OUTPUT_ROOT,
-                 enabled: set[str] | None = None):
+    def __init__(
+        self,
+        store,
+        registry,
+        *,
+        output_root: str | Path | None = None,
+        enabled: set[str] | None = None,
+        include_mentions: bool = False,
+        exclude_pr_csr: bool = False,
+    ):
         """Khởi tạo UserOutputWriter.
 
         Args:
             store: Kho dữ liệu cơ sở SQLite.
             registry: Sổ đăng ký thực thể EntityRegistry.
-            output_root: Đường dẫn thư mục gốc xuất dữ liệu.
+            output_root: Đường dẫn thư mục gốc xuất dữ liệu (None dùng resolve_output_root).
             enabled: Tập hợp tài khoản người dùng được bật tùy chọn.
+            include_mentions: Giữ lại thực thể vai trò mentioned và nguồn CODE_ONLY nếu True.
+            exclude_pr_csr: Loại bỏ bài PR_CSR khỏi danh sách giao hàng người dùng nếu True.
         """
         self.store = store
         self.reg = registry
-        self.output_root = Path(output_root)
+        self.output_root = resolve_output_root(output_root)
         self.enabled = set(enabled) if enabled is not None else None  # None = mọi user
+        self.include_mentions = bool(include_mentions)
+        self.exclude_pr_csr = bool(exclude_pr_csr)
         self.last_locked: list[tuple[Path, Path]] = []
 
     # -- query gated ----------------------------------------------------------
@@ -195,10 +230,23 @@ class UserOutputWriter:
         return rows
 
     # -- flatten --------------------------------------------------------------
-    def _entity_ids(self, l1_json: str) -> set[str]:
+    def _entity_ids(self, l1_json: str, *, include_mentions: bool | None = None) -> set[str]:
+        """Trích xuất tập entity_id hợp lệ từ kết quả nhận diện L1 theo chính sách nguồn."""
         d = _loads(l1_json)
-        return {e.get("entity_id") for e in (d.get("entities") or [])
-                if e.get("in_list") and e.get("entity_id")}
+        inc = self.include_mentions if include_mentions is None else bool(include_mentions)
+        labels = ((d.get("processing_metadata") or {}).get("intent_source") or {})
+        out: set[str] = set()
+        for e in (d.get("entities") or []):
+            eid = e.get("entity_id")
+            if not (e.get("in_list") and eid):
+                continue
+            if not inc:
+                role = str(e.get("role") or "").strip().lower()
+                prov = str(e.get("provenance") or labels.get(eid) or "").strip().upper()
+                if role in ("mentioned", "m") or prov == "CODE_ONLY":
+                    continue
+            out.add(eid)
+        return out
 
     def _codes(self, entity_ids) -> str:
         """Chuyển đổi danh sách entity_id thành chuỗi các mã định danh đã khử trùng."""
@@ -248,11 +296,57 @@ class UserOutputWriter:
             "intent_source": source,
         }
 
-    def _final_row(self, r: dict, matched: set[str]) -> dict:
+    @staticmethod
+    def _format_quant_facts(qfacts) -> str:
+        """Định dạng mảng số liệu định lượng thành chuỗi tóm tắt dễ đọc trên Excel."""
+        if not isinstance(qfacts, list) or not qfacts:
+            return ""
+        parts: list[str] = []
+        for item in qfacts:
+            if isinstance(item, dict):
+                metric = str(item.get("metric") or "").strip()
+                span = str(item.get("value_span") or item.get("value") or "").strip()
+                delta = str(item.get("delta") or "").strip()
+            elif isinstance(item, (list, tuple)) and len(item) >= 3:
+                metric = str(item[1] or "").strip()
+                span = str(item[2] or "").strip()
+                delta = str(item[3] or "").strip() if len(item) > 3 else ""
+            else:
+                continue
+            text = f"{metric}: {span}" if metric and span else (span or metric)
+            if delta and delta not in ("0", "none", "None"):
+                text = f"{text} ({delta})" if text else delta
+            if text:
+                parts.append(text)
+        return "; ".join(parts)
+
+    def _matched_ent_sentiment(self, l1_doc: dict, matched: set[str], fallback_sent: str) -> str:
+        """Tạo chuỗi sắc thái gắn theo từng thực thể khớp danh mục theo dõi."""
+        pol_by_eid: dict[str, str] = {}
+        for e in (l1_doc.get("entities") or []):
+            eid = e.get("entity_id")
+            if not eid or eid not in matched:
+                continue
+            raw_pol = e.get("ent_sentiment") or e.get("polarity")
+            if raw_pol is not None and str(raw_pol).strip():
+                pol = POLARITY_NORMALIZE.get(str(raw_pol).strip().lower(), str(raw_pol).strip())
+                pol_by_eid[eid] = pol
+        if pol_by_eid:
+            out: list[str] = []
+            for eid in sorted(pol_by_eid):
+                ent = self.reg.get(eid) if self.reg is not None else None
+                code = ent.get("code") if ent and ent.get("code") else eid.split(":", 1)[-1]
+                out.append(f"{code}:{pol_by_eid[eid]}")
+            return "; ".join(dict.fromkeys(out))
+        if fallback_sent:
+            return POLARITY_NORMALIZE.get(fallback_sent.strip().lower(), fallback_sent.strip())
+        return ""
+
+    def _final_row(self, r: dict, matched: set[str], *, include_quant_json: bool = False) -> dict:
         ag = _loads(r.get("agent_json"))
+        l1_doc = _loads(r.get("l1_json"))
         summ = ag.get("summary") or {}
         impl = ag.get("implication") or {}
-        sent = ag.get("sentiment") or {}
         meta = ag.get("processing_metadata") or {}
 
         # Hỗ trợ cả schema v2-lean (chuỗi phẳng) lẫn v1 (object lồng nhau)
@@ -260,10 +354,28 @@ class UserOutputWriter:
         raw_key_points = ag.get("key_points") or (summ.get("key_points") if isinstance(summ, dict) else []) or []
         key_points_formatted = "\n".join(f"- {p}" for p in raw_key_points if p) if raw_key_points else ""
         implication_val = impl if isinstance(impl, str) else (impl.get("text") or "")
-        time_sens_val = ag.get("time_sensitivity") or ""
-        sentiment_val = ag.get("sentiment") if isinstance(ag.get("sentiment"), str) else (sent.get("polarity") or sent.get("overall") or "")
+        time_sens_val = _normalize_time_sensitivity(ag)
+        sentiment_val = unwrap_sentiment(ag.get("sentiment")) or unwrap_sentiment(ag.get("sn"))
+        event_kind_val = str(ag.get("event_kind") or ag.get("ek") or "").strip()
+        horizon_val = str(ag.get("horizon") or ag.get("hz") or "").strip()
+        story_id_val = r.get("story_id") or r["article_id"]
+        story_n_sources = int(r.get("story_n_sources") or 1)
+        raw_qf = ag.get("quant_facts") or ag.get("qf")
+        quant_facts_str = self._format_quant_facts(raw_qf)
 
-        return {
+        raw_cat = safe_catalyst_score(ag.get("catalyst_score"))
+        if raw_cat is not None:
+            catalyst_val: float | str = round(raw_cat, 3)
+        elif r.get("agent_json"):
+            catalyst_val = compute_catalyst_score(
+                ag,
+                n_sources=story_n_sources,
+                has_primary_entity=bool(matched),
+            )
+        else:
+            catalyst_val = ""
+
+        row = {
             "date": _row_datetime_str(r),
             "matched_entities": self._codes(matched),
             "title": r.get("title") or "",
@@ -279,11 +391,21 @@ class UserOutputWriter:
             "agent_provider": meta.get("agent_provider") or ag.get("agent_provider") or "",
             "model_used": meta.get("model_used") or ag.get("model_used") or "",
             **self._intent_columns(r.get("l1_json")),
+            "event_kind": event_kind_val,
+            "horizon": horizon_val,
+            "catalyst_score": catalyst_val,
+            "ent_sentiment": self._matched_ent_sentiment(l1_doc, matched, str(sentiment_val or "")),
+            "quant_facts": quant_facts_str,
+            "story_id": story_id_val,
+            "story_n_sources": story_n_sources,
         }
+        if include_quant_json:
+            row["quant_facts_json"] = json.dumps(raw_qf, ensure_ascii=False) if raw_qf else ""
+        return row
 
     @staticmethod
     def _sort_key(r: dict, frow: dict) -> tuple:
-        """Tạo khóa sắp xếp thứ tự hiển thị: mới nhất lên đầu, cùng giờ thì theo thực thể và tiêu đề.
+        """Tạo khóa sắp xếp theo độ ưu tiên hành động: đẩy PR_CSR xuống cuối, catalyst cao lên đầu.
 
         Args:
             r: Dòng dữ liệu thô từ truy vấn giao hàng.
@@ -292,9 +414,13 @@ class UserOutputWriter:
         Returns:
             Bộ khoá sắp xếp tất định.
         """
+        is_pr = 1 if (frow.get("event_kind") or "").strip().upper() in PR_NOISE_EVENT_KINDS else 0
+        raw_cat = safe_catalyst_score(frow.get("catalyst_score"))
+        cat_val = raw_cat if raw_cat is not None else -1.0
+        time_rank = _TIME_RANK.get(frow.get("time_sensitivity") or "", 9)
         dt = _parse_row_dt(r)
         ts_val = dt.timestamp() if dt is not None else 0.0
-        return (-ts_val, frow.get("matched_entities") or "", frow.get("title") or "")
+        return (is_pr, -cat_val, time_rank, -ts_val, frow.get("matched_entities") or "", frow.get("title") or "")
 
     def _l1_row(self, r: dict) -> dict:
         d = _loads(r.get("l1_json"))
@@ -311,15 +437,14 @@ class UserOutputWriter:
         ag = _loads(r.get("agent_json"))
         summ = ag.get("summary") or {}
         impl = ag.get("implication") or {}
-        sent = ag.get("sentiment") or {}
         meta = ag.get("processing_metadata") or {}
         summary_val = summ if isinstance(summ, str) else (summ.get("abstractive") or "")
         impl_val = impl if isinstance(impl, str) else (impl.get("text") or "")
-        sentiment_val = ag.get("sentiment") if isinstance(ag.get("sentiment"), str) else (sent.get("polarity") or sent.get("overall") or "")
+        sentiment_val = unwrap_sentiment(ag.get("sentiment")) or unwrap_sentiment(ag.get("sn"))
         return {"article_id": r["article_id"], "date": _row_date(r),
                 "summary": summary_val, "implication": impl_val,
                 "sentiment": sentiment_val,
-                "time_sensitivity": ag.get("time_sensitivity") or "",
+                "time_sensitivity": _normalize_time_sensitivity(ag),
                 "agent_provider": meta.get("agent_provider") or ag.get("agent_provider") or "",
                 "model_used": meta.get("model_used") or ag.get("model_used") or ""}
 
@@ -349,7 +474,12 @@ class UserOutputWriter:
                 f"cats={(r.get('categories') or '').replace(';', '|')}")
 
     def _passes_noise_filter(self, matched_eids: set[str], r: dict) -> bool:
-        """Kiểm tra bài viết có thỏa mãn điều kiện lọc nhiễu thực thể vĩ mô hay không."""
+        """Kiểm tra bài viết có thỏa mãn điều kiện lọc nhiễu thực thể vĩ mô và PR_CSR hay không."""
+        if self.exclude_pr_csr:
+            ag = _loads(r.get("agent_json"))
+            ek = str(ag.get("event_kind") or ag.get("ek") or "").strip().upper()
+            if ek in PR_NOISE_EVENT_KINDS:
+                return False
         broad_types = {"MACRO_GEO", "MACRO_THEME", "ASSET_CLASS"}
         matched_types = {self.reg.get(eid)["type"] for eid in matched_eids if self.reg.get(eid)}
         # Nếu có ít nhất 1 entity cụ thể (TICKER, ETF, INDUSTRY, INDEX, EXCHANGE, INSTITUTION) -> Pass luôn
@@ -380,7 +510,7 @@ class UserOutputWriter:
         """
         conn = self.store._connect_ro()
         try:
-            return radar_rows(conn, self.reg.resolve_subscription(user), day)
+            return radar_rows(conn, self.reg.resolve_subscription(user), day, registry=self.reg)
         finally:
             conn.close()
 
@@ -431,9 +561,9 @@ class UserOutputWriter:
             master_bucket: dict[str, list[tuple]] = {}
             for r in rows:
                 d = _row_date(r)
-                eset = self._entity_ids(r["l1_json"])
+                eset = self._entity_ids(r["l1_json"], include_mentions=True)
                 has_ag = bool(r.get("agent_json"))
-                mrow = self._final_row(r, eset)
+                mrow = self._final_row(r, eset, include_quant_json=True)
                 mrow["noise_signals"] = self._silver_noise_signals(eset, r)
                 master_bucket.setdefault(d, []).append(
                     (mrow, self._l1_row(r), self._agent_row(r), r["article_id"], has_ag))

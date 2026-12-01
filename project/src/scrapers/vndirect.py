@@ -12,10 +12,23 @@ from src.core.base_scraper import BaseScraper
 from src.core.models import Article
 from src.processor.extractor import extract_text
 from src.scrapers import register
+from src.scrapers.capture_mixin import CaptureMixin
+
+
+class _InlineResponse:
+    """Bản ghi phản hồi nhẹ dùng để lưu nội dung HTML từ API VNDirect sang Bronze."""
+
+    def __init__(self, html: str):
+        self.status_code = 200
+        self.ok = True
+        self.text = html
+        self.content = html.encode("utf-8")
+        self.encoding = "utf-8"
+        self.headers = {"content-type": "text/html; charset=utf-8"}
 
 
 @register("vndirect")
-class VndirectScraper(BaseScraper):
+class VndirectScraper(CaptureMixin, BaseScraper):
     """Bộ thu thập tin tức qua giao diện lập trình ứng dụng REST của VNDirect.
 
     Attributes:
@@ -34,8 +47,11 @@ class VndirectScraper(BaseScraper):
         self.api_url = api.get("endpoint", self.API_URL)
         self.page_size = api.get("page_size", 60)
         self.news_groups = api.get("news_groups", [])
-        self.max_details = config.get("detail", {}).get("max_details_per_cycle", 20)
+        detail = config.get("detail", {})
+        self.max_details = detail.get("max_details_per_cycle", 20)
+        self.content_selector = detail.get("content_selector", "article")
         self._details_fetched = 0
+        self._init_capture()
 
     def fetch_list(self) -> list[dict]:
         """Thu thập danh sách tin tức từ REST API của VNDirect.
@@ -99,11 +115,31 @@ class VndirectScraper(BaseScraper):
         if content_html:
             article.content_html = content_html
             article.content_text = extract_text(content_html) or article.summary
+            if self.config.get("capture"):
+                cap = self.raw_store.save(
+                    "vndirect.com.vn",
+                    article.url,
+                    article.url_title_hash,
+                    _InlineResponse(content_html),
+                    fetched_at=article.fetched_at,
+                )
+                article.metadata["capture"] = cap
             if len(article.content_text) >= 200:
                 return
         if self._details_fetched >= self.max_details:
             article.content_text = article.content_text or article.summary
             article.metadata["detail_deferred"] = True
+            return
+        if self.config.get("capture") and hasattr(self.http, "get_response"):
+            html = self._capture_and_extract(
+                article,
+                "vndirect.com.vn",
+                "https://vndirect.com.vn/",
+                self.content_selector,
+            )
+            if html is not None:
+                self._details_fetched += 1
+                article.content_text = extract_text(article.content_html) or article.content_text or article.summary
             return
         self._details_fetched += 1
         html = self.http.get(article.url, timeout=self.config.get("timeout", 30))

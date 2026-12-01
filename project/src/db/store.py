@@ -375,6 +375,8 @@ CREATE TABLE IF NOT EXISTS delivery_events (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_events_article ON delivery_events(article_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_events_ts ON delivery_events(time_sensitivity, seq_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_events_dedup ON delivery_events(article_id, raw_sha256, event_type);
+CREATE INDEX IF NOT EXISTS idx_delivery_events_type_seq ON delivery_events(event_type, seq_id);
 """
 
 
@@ -595,61 +597,235 @@ class ArticleStore:
         finally:
             conn.close()
 
-    def _emit_delivery_event_on_conn(self, conn: sqlite3.Connection, row: dict) -> None:
+    def _emit_delivery_event_on_conn(self, conn: sqlite3.Connection, row: dict) -> int | None:
         """Phát bản ghi sự kiện giao hàng CDC vào bảng delivery_events khi bài đạt chuẩn DoD.
 
         Args:
             conn: Kết nối cơ sở dữ liệu đang mở trong transaction của insert_agent_output.
             row: Bản ghi kết quả phân tích của agent.
+
+        Returns:
+            Mã seq_id vừa chèn, hoặc None nếu bỏ qua do chưa đạt DoD hoặc trùng payload.
+        """
+        return self.emit_delivery_event_on_conn(conn, row, event_type="gold_ready")
+
+    @staticmethod
+    def emit_delivery_event_on_conn(
+        conn: sqlite3.Connection,
+        row: dict,
+        *,
+        event_type: str = "gold_ready",
+    ) -> int | None:
+        """Phát bản ghi sự kiện CDC làm giàu vào bảng delivery_events trên transaction đang mở.
+
+        Hỗ trợ cả kết nối có `row_factory = sqlite3.Row` lẫn tuple (`None`), tự động làm giàu
+        siêu dữ liệu bài viết, thực thể L1, cụm câu chuyện, điểm catalyst và mốc PIT, đồng thời
+        bỏ qua phát trùng nếu payload ngữ nghĩa không đổi.
+
+        Args:
+            conn: Kết nối cơ sở dữ liệu đang mở trong transaction của caller.
+            row: Bản ghi kết quả phân tích của agent hoặc bản kế thừa.
+            event_type: Loại sự kiện CDC (ví dụ `gold_ready` hoặc `gold_inherited`).
+
+        Returns:
+            Mã `seq_id` vừa chèn, hoặc None nếu bỏ qua hoặc trùng lặp.
         """
         if int(row.get("dod_pass") or 0) != 1:
-            return
+            return None
         try:
             aid = str(row.get("article_id") or "")
             if not aid:
-                return
+                return None
+            raw_sha = str(row.get("raw_sha256") or "")
             out_raw = row.get("output_json")
             out = json.loads(out_raw) if isinstance(out_raw, str) and out_raw else (
                 out_raw if isinstance(out_raw, dict) else {}
             )
+            if not isinstance(out, dict):
+                out = {}
+
             art = conn.execute(
-                "SELECT published_at FROM articles WHERE url_title_hash = ?", (aid,)
+                "SELECT title, url, source_domain, published_at, fetched_at "
+                "FROM articles WHERE url_title_hash = ?",
+                (aid,),
             ).fetchone()
-            pub_at = art["published_at"] if art else None
+            title = art[0] if art else None
+            url = art[1] if art else None
+            source_domain = art[2] if art else None
+            pub_at = art[3] if art else None
+            fetched_at = art[4] if art else None
+
+            story_id = None
+            story_n_sources = 1
+            cm_inherit = None
+            try:
+                cm = conn.execute(
+                    "SELECT cm.cluster_id, sc.n_sources, json_extract(cm.evidence, '$.inherit_from') "
+                    "FROM cluster_members cm "
+                    "LEFT JOIN story_clusters sc ON sc.cluster_id = cm.cluster_id "
+                    "WHERE cm.article_id = ? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                if cm is not None:
+                    story_id = cm[0]
+                    if cm[1] is not None:
+                        story_n_sources = max(1, int(cm[1]))
+                    cm_inherit = cm[2]
+            except sqlite3.Error:
+                pass
+
             l1 = conn.execute(
-                "SELECT output_json FROM l1_outputs WHERE article_id = ? AND dod_pass = 1",
+                "SELECT output_json, l1_source FROM l1_outputs "
+                "WHERE article_id = ? AND dod_pass = 1 "
+                "AND COALESCE(l1_source, 'agent') <> 'code_first'",
                 (aid,),
             ).fetchone()
             entity_ids: list[str] = []
-            if l1 and l1["output_json"]:
-                l1_obj = json.loads(l1["output_json"])
-                entity_ids = [
-                    str(e.get("entity_id"))
-                    for e in (l1_obj.get("entities") or [])
-                    if isinstance(e, dict) and e.get("entity_id")
-                ]
+            entities: list[dict] = []
+            l1_source_val: str | None = None
+            if l1 and l1[0]:
+                l1_source_val = str(l1[1] or "agent")
+                try:
+                    l1_obj = json.loads(l1[0])
+                except Exception:
+                    l1_obj = {}
+                if isinstance(l1_obj, dict):
+                    meta = l1_obj.get("processing_metadata")
+                    intent_source = (
+                        meta.get("intent_source") if isinstance(meta, dict) else None
+                    ) or {}
+                    if not isinstance(intent_source, dict):
+                        intent_source = {}
+                    seen_eids: set[str] = set()
+                    for e in l1_obj.get("entities") or []:
+                        if not isinstance(e, dict) or not e.get("entity_id"):
+                            continue
+                        eid = str(e["entity_id"])
+                        in_list_bool = bool(e.get("in_list")) if "in_list" in e else True
+                        if in_list_bool and eid not in seen_eids:
+                            seen_eids.add(eid)
+                            entity_ids.append(eid)
+                        prov = (
+                            e.get("provenance")
+                            or intent_source.get(eid)
+                            or ("CODE_ONLY" if l1_source_val == "code_first" else "LLM_ONLY")
+                        )
+                        ent_item: dict = {
+                            "entity_id": eid,
+                            "role": e.get("role") or "primary",
+                            "provenance": prov,
+                            "in_list": in_list_bool,
+                            "l1_source": l1_source_val,
+                            "ent_sentiment": e.get("ent_sentiment"),
+                        }
+                        for opt_k in ("surface", "type", "source"):
+                            if e.get(opt_k) is not None:
+                                ent_item[opt_k] = e[opt_k]
+                        entities.append(ent_item)
+
+            from src.agent.article_contract import (
+                compute_catalyst_score,
+                safe_catalyst_score,
+                unwrap_sentiment,
+            )
+
             ingested_at = str(row.get("created_at") or now_vn_iso())
-            sentiment = out.get("sentiment") or out.get("sn")
+            sent_raw = unwrap_sentiment(out.get("sentiment")) or unwrap_sentiment(out.get("sn"))
+            sentiment = sent_raw or None
             ts = out.get("time_sensitivity") or out.get("ts")
+
+            summ_raw = out.get("summary") or out.get("s")
+            summary = summ_raw.get("abstractive") if isinstance(summ_raw, dict) else summ_raw
+            kp_raw = out.get("key_points") or out.get("k")
+            if kp_raw is None and isinstance(summ_raw, dict):
+                kp_raw = summ_raw.get("key_points")
+            key_points = list(kp_raw) if isinstance(kp_raw, list) else []
+
+            impl_raw = out.get("implication") or out.get("im")
+            implication = impl_raw.get("text") if isinstance(impl_raw, dict) else impl_raw
+
+            ek_raw = out.get("event_kind") or out.get("ek")
+            event_kind = str(ek_raw).strip().upper() if ek_raw else None
+            horizon = out.get("horizon") or out.get("hz")
+            qf_raw = out.get("quant_facts") or out.get("qf")
+            quant_facts = list(qf_raw) if isinstance(qf_raw, list) else []
+            inherited_from = out.get("inherited_from") or cm_inherit
+
+            cs_val = safe_catalyst_score(out.get("catalyst_score"))
+            if cs_val is not None:
+                catalyst_score = round(cs_val, 3)
+            else:
+                has_prim = any(
+                    x.get("role") == "primary" and x.get("in_list") is not False
+                    for x in entities
+                ) if entities else True
+                catalyst_score = compute_catalyst_score(
+                    {"ek": event_kind, "ts": ts, "qf": quant_facts},
+                    n_sources=story_n_sources,
+                    has_primary_entity=has_prim,
+                )
+
+            from src.analytics.pit_features import pit_three_timestamps
+
+            pit_available_at = pit_three_timestamps(
+                pub_at, fetched_at, ingested_at
+            ).get("pit_available_at")
+
             payload = {
                 "article_id": aid,
-                "raw_sha256": row.get("raw_sha256"),
+                "raw_sha256": raw_sha,
+                "event_type": event_type,
+                "title": title,
+                "url": url,
+                "source_domain": source_domain,
                 "published_at": pub_at,
+                "fetched_at": fetched_at,
                 "ingested_at": ingested_at,
+                "pit_available_at": pit_available_at,
                 "sentiment": sentiment,
                 "time_sensitivity": ts,
+                "event_kind": event_kind,
+                "horizon": horizon,
+                "catalyst_score": catalyst_score,
+                "quant_facts": quant_facts,
+                "l1_source": l1_source_val,
+                "entities": entities,
                 "entity_ids": entity_ids,
-                "summary": out.get("summary") or out.get("s"),
-                "implication": out.get("implication") or out.get("im"),
+                "story_id": story_id,
+                "story_n_sources": story_n_sources,
+                "inherited_from": inherited_from,
+                "summary": summary,
+                "key_points": key_points,
+                "implication": implication,
             }
-            conn.execute(
+
+            existing = conn.execute(
+                "SELECT seq_id, payload_json FROM delivery_events "
+                "WHERE article_id = ? AND COALESCE(raw_sha256, '') = ? AND event_type = ? "
+                "ORDER BY seq_id DESC LIMIT 1",
+                (aid, raw_sha, event_type),
+            ).fetchone()
+            if existing is not None:
+                try:
+                    prev_payload = json.loads(existing[1] or "{}")
+                    if isinstance(prev_payload, dict):
+                        volatile = {"ingested_at", "pit_available_at"}
+                        cur_cmp = {k: v for k, v in payload.items() if k not in volatile}
+                        prev_cmp = {k: v for k, v in prev_payload.items() if k not in volatile}
+                        if cur_cmp == prev_cmp:
+                            return None
+                except Exception:
+                    pass
+
+            cur = conn.execute(
                 "INSERT INTO delivery_events "
                 "(article_id, raw_sha256, event_type, published_at, ingested_at, "
                 "sentiment, time_sensitivity, entity_ids_json, payload_json) "
-                "VALUES (?, ?, 'gold_ready', ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     aid,
                     row.get("raw_sha256"),
+                    event_type,
                     pub_at,
                     ingested_at,
                     sentiment,
@@ -658,8 +834,10 @@ class ArticleStore:
                     json.dumps(payload, ensure_ascii=False),
                 ),
             )
+            return int(cur.lastrowid) if cur.lastrowid is not None else None
         except Exception as exc:
             logger.warning("delivery_events outbox skip: {}", exc)
+            return None
 
     def list_delivery_events(
         self,
@@ -667,36 +845,134 @@ class ArticleStore:
         limit: int = 500,
         *,
         time_sensitivity: str | None = None,
+        event_kind: str | None = None,
+        min_catalyst: float | None = None,
+        entity_id: str | None = None,
+        ticker: str | None = None,
+        exclude_pr_csr: bool = False,
+        event_type: str | None = None,
     ) -> list[dict]:
         """Truy vấn luồng sự kiện CDC từ bảng delivery_events theo thứ tự tăng dần seq_id.
 
         Args:
             since_seq: Chỉ lấy các sự kiện có seq_id lớn hơn giá trị này.
             limit: Số lượng sự kiện tối đa trả về trong một lần gọi.
-            time_sensitivity: Bộ lọc độ nhạy thời gian tùy chọn.
+            time_sensitivity: Bộ lọc độ nhạy thời gian (chuẩn hóa bí danh urg/urgent, week/this_week...).
+            event_kind: Lọc loại sự kiện (hỗ trợ danh sách phân tách dấu phẩy).
+            min_catalyst: Điểm chất xúc tác tối thiểu.
+            entity_id: Lọc theo mã thực thể đầy đủ hoặc rút gọn.
+            ticker: Lọc theo mã cổ phiếu (khớp cả `X` và `TICKER:X`).
+            exclude_pr_csr: Loại bỏ sự kiện loại `PR_CSR`.
+            event_type: Lọc theo loại sự kiện CDC (ví dụ `gold_ready`, `gold_inherited`).
 
         Returns:
             Danh sách từ điển sự kiện giao hàng đã giải mã danh sách thực thể và payload.
         """
         lim = max(1, min(int(limit), 1000))
+        ts_aliases: dict[str, tuple[str, ...]] = {
+            "urg": ("urg", "urgent"),
+            "urgent": ("urg", "urgent"),
+            "today": ("today",),
+            "week": ("week", "this_week"),
+            "this_week": ("week", "this_week"),
+            "month": ("month", "this_month"),
+            "this_month": ("month", "this_month"),
+            "arch": ("arch", "archive"),
+            "archive": ("arch", "archive"),
+        }
+        where: list[str] = ["seq_id > ?"]
+        params: list = [int(since_seq)]
+
+        if time_sensitivity:
+            ts_cands: list[str] = []
+            for raw_tok in str(time_sensitivity).split(","):
+                tok = raw_tok.strip().lower()
+                if not tok:
+                    continue
+                for alias in ts_aliases.get(tok, (tok,)):
+                    if alias not in ts_cands:
+                        ts_cands.append(alias)
+            if ts_cands:
+                marks = ",".join("?" * len(ts_cands))
+                where.append(f"LOWER(COALESCE(time_sensitivity, '')) IN ({marks})")
+                params.extend(ts_cands)
+
+        if event_type:
+            et_cands = [t.strip() for t in str(event_type).split(",") if t.strip()]
+            if et_cands:
+                marks = ",".join("?" * len(et_cands))
+                where.append(f"event_type IN ({marks})")
+                params.extend(et_cands)
+
+        valid_payload = "CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END"
+        if event_kind:
+            ek_cands = [t.strip().upper() for t in str(event_kind).split(",") if t.strip()]
+            if ek_cands:
+                marks = ",".join("?" * len(ek_cands))
+                where.append(
+                    f"UPPER(COALESCE(json_extract({valid_payload}, '$.event_kind'), '')) IN ({marks})"
+                )
+                params.extend(ek_cands)
+
+        if exclude_pr_csr:
+            from src.agent.article_contract import PR_NOISE_EVENT_KINDS
+
+            pr_kinds = sorted(PR_NOISE_EVENT_KINDS)
+            marks = ",".join("?" * len(pr_kinds))
+            where.append(
+                f"UPPER(COALESCE(json_extract({valid_payload}, '$.event_kind'), '')) NOT IN ({marks})"
+            )
+            params.extend(pr_kinds)
+
+        if min_catalyst is not None:
+            where.append(
+                f"COALESCE(CAST(json_extract({valid_payload}, '$.catalyst_score') AS REAL), 0.0) >= ?"
+            )
+            params.append(float(min_catalyst))
+
+        valid_eids = (
+            "CASE WHEN json_valid(delivery_events.entity_ids_json) "
+            "THEN delivery_events.entity_ids_json ELSE '[]' END"
+        )
+        if ticker:
+            tk = str(ticker).strip().upper()
+            if tk.startswith("TICKER:"):
+                tk = tk.split(":", 1)[1]
+            if tk:
+                where.append(
+                    f"EXISTS (SELECT 1 FROM json_each({valid_eids}) "
+                    "WHERE UPPER(CAST(json_each.value AS TEXT)) IN (?, ?))"
+                )
+                params.extend([tk, f"TICKER:{tk}"])
+
+        if entity_id:
+            eid = str(entity_id).strip()
+            if eid:
+                e_upper = eid.upper()
+                cands = [e_upper]
+                if e_upper.startswith("TICKER:"):
+                    cands.append(e_upper.split(":", 1)[1])
+                elif ":" not in e_upper:
+                    cands.append(f"TICKER:{e_upper}")
+                cands = list(dict.fromkeys(cands))
+                marks = ",".join("?" * len(cands))
+                where.append(
+                    f"EXISTS (SELECT 1 FROM json_each({valid_eids}) "
+                    f"WHERE UPPER(CAST(json_each.value AS TEXT)) IN ({marks}))"
+                )
+                params.extend(cands)
+
+        sql = (
+            "SELECT seq_id, article_id, raw_sha256, event_type, published_at, "
+            "ingested_at, sentiment, time_sensitivity, entity_ids_json, payload_json "
+            f"FROM delivery_events WHERE {' AND '.join(where)} "
+            "ORDER BY seq_id ASC LIMIT ?"
+        )
+        params.append(lim)
+
         conn = self._connect_ro()
         try:
-            if time_sensitivity:
-                rows = conn.execute(
-                    "SELECT seq_id, article_id, raw_sha256, event_type, published_at, "
-                    "ingested_at, sentiment, time_sensitivity, entity_ids_json, payload_json "
-                    "FROM delivery_events WHERE seq_id > ? AND time_sensitivity = ? "
-                    "ORDER BY seq_id ASC LIMIT ?",
-                    (int(since_seq), time_sensitivity, lim),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT seq_id, article_id, raw_sha256, event_type, published_at, "
-                    "ingested_at, sentiment, time_sensitivity, entity_ids_json, payload_json "
-                    "FROM delivery_events WHERE seq_id > ? "
-                    "ORDER BY seq_id ASC LIMIT ?",
-                    (int(since_seq), lim),
-                ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
             result: list[dict] = []
             for r in rows:
                 d = dict(r)

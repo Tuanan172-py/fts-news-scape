@@ -142,9 +142,10 @@ def drain_alerts(store: OpsStore, client: TelegramClient | None, chat_ids: list[
         if row["buttons_json"]:
             buttons = [[tuple(b) for b in r] for r in json.loads(row["buttons_json"])]
         try:
+            is_urgent_catalyst = "[XÚC TÁC KHẨN]" in (row["text"] or "")
+            silent = (row["severity"] in SILENT_SEVERITIES) and not is_urgent_catalyst
             for chat in chat_ids:
-                client.send(chat, format_alert(row), buttons=buttons,
-                            silent=row["severity"] in SILENT_SEVERITIES)
+                client.send(chat, format_alert(row), buttons=buttons, silent=silent)
         except Exception as exc:  # noqa: BLE001 — mạng chập chờn, giữ trong outbox
             store.mark_alert(row["id"], sent=False, error=str(exc)[:300])
             failed += 1

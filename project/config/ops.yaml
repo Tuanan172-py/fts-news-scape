@@ -41,6 +41,7 @@ autonomy:
 control_room:
   enabled: true                  # Phòng điều khiển, chỉ nghe 127.0.0.1
   port: 8787
+  cdc_webhook_url: ""            # URL webhook đẩy sự kiện CDC (hoặc đặt OPS_CDC_WEBHOOK_URL)
 
 improvement:
   max_per_week: 5                # trần số đề xuất cải tiến tự sinh mỗi tuần (D-E)
@@ -76,6 +77,9 @@ probes:
 alerts:
   dedup_minutes: 30
   push_wave_info: false          # false: đợt bình thường chỉ vào bản tin; tin riêng chỉ khi ngoại lệ
+  push_catalyst_alerts: false    # true: đẩy thẻ cảnh báo xúc tác khẩn/cao vào ops_alerts
+  catalyst_min_score: 0.70       # ngưỡng điểm catalyst tối thiểu để phát cảnh báo
+  catalyst_suppress_score: 0.15  # ngưỡng điểm tối đa bị triệt tiêu cùng PR_CSR/PR_BRANDING
 
 telegram:
   poll_timeout_seconds: 25

@@ -51,3 +51,24 @@ def test_pipeline_stages_reference_registry_agents():
     refs = {s["agent"] for s in data["stages"]}
     refs |= {s["agent"] for key in ("governance_loop", "ops_loop") for s in data.get(key, [])}
     assert refs - AGENT_IDS == set()
+
+
+def test_registry_and_pipeline_m3_m4_parity():
+    """Kiểm chứng đồng bộ registry.yaml và pipeline.yaml cho các tác nhân M2/M3/M4."""
+    data = yaml.safe_load(pipeline_spec.PIPELINE_PATH.read_text(encoding="utf-8"))
+    agents_by_id = {a["id"]: a for a in REGISTRY["agents"]}
+    stages_by_id = {s["id"]: s for s in data["stages"]}
+
+    for required_id in ("lakehouse-publisher", "catalyst-alerter", "signal-builder", "daily-brief-synthesizer"):
+        assert required_id in agents_by_id
+
+    for aid, agent in agents_by_id.items():
+        if agent.get("status") == "active" and agent.get("entrypoint"):
+            ep = PROJECT.parent / agent["entrypoint"]
+            assert ep.exists(), f"Missing entrypoint for active agent {aid}: {ep}"
+
+    assert "pit_features" in " ".join(agents_by_id["signal-builder"]["io_boundary"]["write"])
+    assert "pit_features" in stages_by_id["signal_build"]["produces"]
+    assert agents_by_id["daily-brief-synthesizer"]["tools_allowed"] == []
+    assert "lakehouse_publish" in stages_by_id
+    assert "catalyst_alert" in stages_by_id

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import unicodedata
 import zlib
@@ -17,6 +18,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from loguru import logger
 
+from src.core.config import resolve_data_path
 from src.core.models import now_vn_iso
 from src.crawler.raw_store import RawStore
 from src.crawler.robots import RobotsGate
@@ -136,17 +138,50 @@ def _safe_key(period: str, filename: str) -> str:
 class PeriodicReportSource:
     """Driver báo cáo định kỳ NSO. Không raise ra ngoài — lỗi gom vào self.errors."""
 
-    def __init__(self, http, store, *, raw_dir: str = RAW_REPORTS_DIR,
-                 tag: int = KTXH_TAG, respect_robots: bool = True,
-                 timeout: int = 30, fetch_attachments: bool = True):
+    def __init__(
+        self,
+        http,
+        store,
+        *,
+        raw_dir: str = RAW_REPORTS_DIR,
+        silver_dir: str | Path | None = None,
+        tag: int = KTXH_TAG,
+        respect_robots: bool = True,
+        timeout: int = 30,
+        fetch_attachments: bool = True,
+        extract_attachments: bool = True,
+    ):
+        """Khởi tạo bộ thu thập báo cáo định kỳ NSO kèm tầng chắt lọc Silver.
+
+        Args:
+            http: Đối tượng HTTPClient thực hiện các yêu cầu mạng.
+            store: Kho dữ liệu SQLite ArticleStore.
+            raw_dir: Thư mục lưu tệp thô Bronze.
+            silver_dir: Thư mục lưu tệp trích xuất Silver (mặc định nằm cạnh raw_reports).
+            tag: Mã chuyên mục trên WordPress API của NSO.
+            respect_robots: Bật kiểm tra robots.txt trước khi tải.
+            timeout: Thời gian chờ tối đa mỗi yêu cầu HTTP.
+            fetch_attachments: Tải tệp đính kèm nhị phân (.xlsx, .docx, .pdf).
+            extract_attachments: Tự động trích xuất tệp đính kèm sang tầng Silver.
+        """
         self.http = http
         self.store = store
         self.raw_store = RawStore(raw_dir)
+        if silver_dir is not None:
+            s_path = Path(silver_dir)
+            if not s_path.is_absolute() and str(silver_dir).startswith("data/"):
+                self.silver_dir = resolve_data_path(str(silver_dir))
+            else:
+                self.silver_dir = s_path
+        else:
+            self.silver_dir = Path(self.raw_store.base_dir).parent / "silver_reports"
         self.tag = tag
         self.timeout = timeout
         self.fetch_attachments = fetch_attachments
+        self.extract_attachments = bool(extract_attachments)
         self.robots = RobotsGate(http) if respect_robots else None
         self.errors: list[str] = []
+        self.last_silver_summary: dict[str, int] = {"silver_reports": 0, "extracted_chunks": 0}
 
     # -- 1. DISCOVER ---------------------------------------------------------
     def discover(self, *, after: str = "", per_page: int = 20,
@@ -252,11 +287,176 @@ class PeriodicReportSource:
         result["attachments"] = saved
         return result
 
+    @staticmethod
+    def _write_atomic_json(path: Path, payload: dict) -> None:
+        """Ghi từ điển JSON xuống đĩa theo cơ chế ghi tạm và đổi tên nguyên tử."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _resolve_attachment_path(self, raw_path: str) -> Path:
+        """Giải đường dẫn tệp đính kèm tương đối hoặc tuyệt đối về Path thực trên đĩa."""
+        p = Path(raw_path)
+        if p.is_file():
+            return p
+        if not p.is_absolute():
+            cand = Path(self.raw_store.base_dir).parent.parent / p
+            if cand.is_file():
+                return cand
+            cand2 = resolve_data_path(raw_path)
+            if cand2.is_file():
+                return cand2
+        return p
+
+    def distill_report_attachments(
+        self,
+        *,
+        source: str = SOURCE,
+        report_type: str,
+        period: str,
+        revision: int,
+        title: str,
+        source_url: str,
+        published_at: str,
+        modified_at: str,
+        html_path: str,
+        attachments: list[dict],
+    ) -> dict:
+        """Trích xuất nội dung bảng Excel và PDF từ tệp đính kèm sang định dạng Silver JSON.
+
+        Args:
+            source: Mã nguồn báo cáo.
+            report_type: Loại báo cáo (`monthly`, `quarterly`, `annual`).
+            period: Kỳ báo cáo chuẩn hóa.
+            revision: Số phiên bản hiệu đính.
+            title: Tiêu đề báo cáo.
+            source_url: URL trang gốc.
+            published_at: Thời gian xuất bản ISO.
+            modified_at: Thời gian cập nhật ISO.
+            html_path: Đường dẫn tạo tác HTML Bronze.
+            attachments: Danh sách siêu dữ liệu tệp đính kèm.
+
+        Returns:
+            Từ điển chứa `silver_path`, danh sách `attachments` đã làm giàu, `paragraphs` và `chunk_count`.
+        """
+        silver_file = self.silver_dir / source / f"{report_type}-{period}-r{revision}.json"
+        enriched: list[dict] = []
+        all_chunks: list[str] = []
+
+        for att in attachments:
+            item = dict(att)
+            raw_p = str(item.get("path") or "").strip()
+            att_path = self._resolve_attachment_path(raw_p) if raw_p else Path("")
+            if item.get("capture_status") != "ok" or not raw_p or not att_path.is_file():
+                item["extract_status"] = "skipped"
+                item["chunk_count"] = 0
+                enriched.append(item)
+                continue
+
+            ext = (att_path.suffix or Path(str(item.get("filename") or "")).suffix).lower()
+            chunks: list[str] = []
+            if ext == ".xlsx":
+                chunks = SheetExtractor.extract_xlsx_file(att_path)
+                item["extract_status"] = "ok" if chunks else "empty"
+            elif ext == ".pdf":
+                try:
+                    chunks = extract_pdf_paragraphs(att_path.read_bytes())
+                    item["extract_status"] = "ok" if chunks else "empty"
+                except OSError:
+                    chunks = []
+                    item["extract_status"] = "failed"
+            else:
+                item["extract_status"] = "unsupported"
+
+            item["chunk_count"] = len(chunks)
+            if item["extract_status"] in ("ok", "empty"):
+                item["silver_path"] = str(silver_file)
+            all_chunks.extend(chunks)
+            enriched.append(item)
+
+        payload = {
+            "silver_schema_version": "1.0",
+            "source": source,
+            "report_type": report_type,
+            "period": period,
+            "revision": revision,
+            "title": title,
+            "source_url": source_url,
+            "published_at": published_at,
+            "modified_at": modified_at,
+            "html_path": html_path,
+            "attachments": enriched,
+            "paragraphs": all_chunks,
+            "cleaned_text": "\n".join(all_chunks),
+            "extracted_at": now_vn_iso(),
+        }
+        self._write_atomic_json(silver_file, payload)
+        return {
+            "silver_path": str(silver_file),
+            "attachments": enriched,
+            "paragraphs": all_chunks,
+            "chunk_count": len(all_chunks),
+        }
+
+    def backfill_silver(self, *, force: bool = False) -> dict[str, int]:
+        """Trích xuất bù tầng Silver cho các bản ghi periodic_reports đã lưu trước đó.
+
+        Args:
+            force: Ép trích xuất lại dù tệp Silver JSON đã tồn tại.
+
+        Returns:
+            Từ điển thống kê `processed`, `skipped`, `silver_reports` và `extracted_chunks`.
+        """
+        stats = {"processed": 0, "skipped": 0, "silver_reports": 0, "extracted_chunks": 0}
+        conn = self.store.connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, source, report_type, period, title, source_url, "
+                "published_at, modified_at, html_path, attachments_json, revision "
+                "FROM periodic_reports WHERE source=? ORDER BY period DESC, revision DESC",
+                (SOURCE,),
+            ).fetchall()
+            for r in rows:
+                stats["processed"] += 1
+                silver_file = (
+                    self.silver_dir
+                    / str(r["source"] or SOURCE)
+                    / f"{r['report_type']}-{r['period']}-r{r['revision']}.json"
+                )
+                if not force and silver_file.exists():
+                    stats["skipped"] += 1
+                    continue
+                atts = json.loads(r["attachments_json"] or "[]")
+                res = self.distill_report_attachments(
+                    source=str(r["source"] or SOURCE),
+                    report_type=r["report_type"],
+                    period=r["period"],
+                    revision=int(r["revision"] or 1),
+                    title=r["title"] or "",
+                    source_url=r["source_url"] or "",
+                    published_at=r["published_at"] or "",
+                    modified_at=r["modified_at"] or "",
+                    html_path=r["html_path"] or "",
+                    attachments=atts,
+                )
+                conn.execute(
+                    "UPDATE periodic_reports SET attachments_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(res["attachments"], ensure_ascii=False), now_vn_iso(), r["id"]),
+                )
+                stats["silver_reports"] += 1
+                stats["extracted_chunks"] += int(res["chunk_count"])
+            conn.commit()
+        finally:
+            conn.close()
+        return stats
+
     # -- orchestration -------------------------------------------------------
     def run(self, *, after: str = "", per_page: int = 20, pages: int = 1,
             limit: int = 0) -> dict:
         """Discover → identify → dedup → capture. Trả summary dict."""
         self.errors = []
+        self.last_silver_summary = {"silver_reports": 0, "extracted_chunks": 0}
         summary = {"discovered": 0, "captured": 0, "revised": 0,
                    "skipped_unchanged": 0, "held_unparsed": 0, "failed": 0,
                    "attachments": 0}
@@ -287,6 +487,24 @@ class PeriodicReportSource:
             if cap["capture_status"] not in ("ok", "partial"):
                 summary["failed"] += 1
                 continue
+
+            if self.extract_attachments and cap["attachments"]:
+                title_raw = ((post.get("title") or {}).get("rendered") or "").strip()
+                distilled = self.distill_report_attachments(
+                    source=SOURCE,
+                    report_type=report_type,
+                    period=period,
+                    revision=revision,
+                    title=title_raw,
+                    source_url=(post.get("link") or ""),
+                    published_at=(post.get("date") or ""),
+                    modified_at=(post.get("modified") or ""),
+                    html_path=cap.get("html_path", ""),
+                    attachments=cap["attachments"],
+                )
+                cap["attachments"] = distilled["attachments"]
+                self.last_silver_summary["silver_reports"] += 1
+                self.last_silver_summary["extracted_chunks"] += int(distilled["chunk_count"])
 
             self._upsert(post, report_type, period, revision, cap)
             summary["attachments"] += len(cap["attachments"])

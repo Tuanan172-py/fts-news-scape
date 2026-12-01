@@ -14,18 +14,21 @@ from loguru import logger
 from src.core.models import VN_TZ
 
 
-def archive_task_packet(article_id: str, task_dir: str | Path,
+def archive_task_packet(article_id: str, task_dir: str | Path | None = None,
                         archive_date: str | None = None) -> Path | None:
     """Di chuyển một tệp gói tác vụ task.json vào thư mục lưu trữ theo ngày.
 
     Args:
         article_id: Mã định danh của bài viết.
-        task_dir: Thư mục chứa các tệp tác vụ đang hoạt động.
+        task_dir: Thư mục chứa các tệp tác vụ đang hoạt động (mặc định từ `get_data_paths().agent_tasks`).
         archive_date: Chuỗi ngày lưu trữ định dạng 'YYYYMMDD' (nếu None lấy ngày hiện tại).
 
     Returns:
         Đường dẫn Path tới tệp đích đã lưu trữ, hoặc None nếu tệp nguồn không tồn tại.
     """
+    if task_dir is None:
+        from src.core.config import get_data_paths
+        task_dir = get_data_paths().agent_tasks
     task_dir = Path(task_dir)
     src_file = task_dir / f"{article_id}.task.json"
     if not src_file.is_file():
@@ -47,7 +50,7 @@ def archive_task_packet(article_id: str, task_dir: str | Path,
         return None
 
 
-def archive_completed_tasks(article_ids, task_dir: str | Path,
+def archive_completed_tasks(article_ids, task_dir: str | Path | None = None,
                             archive_date: str | None = None) -> int:
     """Di chuyển hàng loạt các gói tác vụ đã hoàn thành sang thư mục lưu trữ.
 
@@ -56,13 +59,16 @@ def archive_completed_tasks(article_ids, task_dir: str | Path,
 
     Args:
         article_ids: Danh sách các mã bài viết cần chuyển lưu trữ.
-        task_dir: Thư mục chứa các tệp tác vụ đang hoạt động.
+        task_dir: Thư mục chứa các tệp tác vụ đang hoạt động (mặc định từ `get_data_paths().agent_tasks`).
         archive_date: Chuỗi ngày lưu trữ định dạng 'YYYYMMDD'.
 
     Returns:
         Số lượng gói tác vụ đã di chuyển lưu trữ thành công.
     """
     cnt = 0
+    if task_dir is None:
+        from src.core.config import get_data_paths
+        task_dir = get_data_paths().agent_tasks
     task_dir = Path(task_dir)
     if not archive_date:
         archive_date = datetime.now(VN_TZ).strftime("%Y%m%d")

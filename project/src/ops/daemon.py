@@ -240,6 +240,7 @@ class OpsDaemon:
             ("commands", 2, self.drain_commands),
             ("heartbeat", self.cfg["heartbeat"]["interval_seconds"], self.heartbeat),
             ("supervisor", 15, self.supervise),
+            ("catalyst_alerts", 15, self.catalyst_alert_tick),
             ("probes", 60, self.run_probes),
             ("digest", 30, self.digest_tick),
             ("mandate", 600, self.mandate_tick),
@@ -282,6 +283,19 @@ class OpsDaemon:
         """Giữ tiến trình cào sống."""
         mode = self.supervisor.tick()
         self.store.set_state("capture_mode", mode)
+
+    def catalyst_alert_tick(self) -> None:
+        """Quét gia tăng sự kiện CDC mới để phát cảnh báo chất xúc tác tức thì."""
+        if not self.monocle_db.exists():
+            return
+        from src.notifier.catalyst_alert import dispatch_catalyst_alerts
+
+        dispatch_catalyst_alerts(
+            self.monocle_db,
+            ops_store=self.store,
+            cfg=self.cfg,
+            data_dir=self.paths.data_dir,
+        )
 
     def run_probes(self) -> None:
         """Đo sức khoẻ và phát cảnh báo theo cạnh."""
@@ -337,9 +351,21 @@ class OpsDaemon:
         t0 = time.monotonic()
         exclude = self.store.excluded_article_ids(
             int(self.cfg["wave"]["max_attempts_per_article"]))
-        reading = read_pending(self.monocle_db, int(self.cfg["sensor"]["lookback_days"]),
-                               with_backlog=self._due("backlog", 1800), exclude=exclude)
-        fire, rule, reason = decide(reading, self.cfg["sensor"], force=force)
+        pending_reqs = self.store.pending_priority_requests()
+        priority_targets = [str(r["target"]) for r in pending_reqs if r["target"]]
+        reading = read_pending(
+            self.monocle_db,
+            int(self.cfg["sensor"]["lookback_days"]),
+            with_backlog=self._due("backlog", 1800),
+            exclude=exclude,
+            priority_targets=priority_targets or None,
+        )
+        fire, rule, reason = decide(
+            reading,
+            self.cfg["sensor"],
+            force=force,
+            priority_requests=pending_reqs or None,
+        )
         cached = json.loads(self.store.get_state("sensor:last") or "{}")
         snapshot = {"at": iso(), "per_date": reading.per_date, "total": reading.total,
                     "oldest_age_min": reading.oldest_age_minutes(),
@@ -401,11 +427,23 @@ class OpsDaemon:
                              dedup_key=f"l0:{now_vn():%Y%m%d%H}",
                              buttons=[[("Cấp mandate L1", "/level L1")]])
             return
-        self.open_wave(reading.target_date or now_vn().date().isoformat(),
-                       rule, level, provider, order.digest(), reason)
+        target_date = reading.target_date or now_vn().date().isoformat()
+        if pending_reqs:
+            self.open_wave(
+                target_date,
+                rule,
+                level,
+                provider,
+                order.digest(),
+                reason,
+                priority_req_ids=[int(r["id"]) for r in pending_reqs],
+            )
+        else:
+            self.open_wave(target_date, rule, level, provider, order.digest(), reason)
 
     def open_wave(self, target_date: str, trigger: str, level: str, provider: str,
-                  order_hash: str, reason: str) -> str:
+                  order_hash: str, reason: str, *,
+                  priority_req_ids: list[int] | None = None) -> str:
         """Ghi hàng đợt và khởi chạy workflow.
 
         Args:
@@ -415,6 +453,7 @@ class OpsDaemon:
             provider: Runner.
             order_hash: Băm standing order.
             reason: Lý do kích hoạt.
+            priority_req_ids: Danh sách mã yêu cầu ưu tiên gắn với đợt.
 
         Returns:
             Mã đợt.
@@ -430,6 +469,10 @@ class OpsDaemon:
         self.store.upsert_wave(wave_id, workflow_id=spec.workflow_id, status="SENSED",
                                trigger=trigger, target_date=target_date, level=level,
                                provider=provider, attempt=0)
+        if priority_req_ids is None and trigger == "priority_request":
+            priority_req_ids = [int(r["id"]) for r in self.store.pending_priority_requests()]
+        if priority_req_ids:
+            self.store.set_state(f"priority_req_ids:{wave_id}", json.dumps(priority_req_ids))
         msg = f"Mở đợt {wave_id} ({target_date}, {provider}, {level}): {reason}"
         self.store.emit("wave.opened", msg, wave_id=wave_id, data=asdict(spec))
         if self.cfg["alerts"].get("push_wave_info"):

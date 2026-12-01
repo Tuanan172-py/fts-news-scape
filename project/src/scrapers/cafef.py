@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
@@ -21,6 +24,7 @@ from src.scrapers.rss_generic import _clean_title, _decode_feed, _parse_entry_da
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 _DATE_RE = re.compile(r"/Date\((\d+)(?:[+-]\d{4})?\)/")
+_SYMBOL_CURSOR = 0
 
 
 def parse_cafef_date(raw: str) -> str | None:
@@ -65,9 +69,56 @@ class CafeFScraper(CaptureMixin, BaseScraper):
         self.content_selector = detail.get("content_selector", "div#mainContent")
         self.max_details = detail.get("max_details_per_cycle", 30)
         self.watchlist = config.get("watchlist") or load_watchlist()
+        self.symbols_per_cycle = int(api.get("symbols_per_cycle", 0) or 0)
         self.feeds = config.get("rss", {}).get("feeds", [])
         self._details_fetched = 0
         self._init_capture()
+
+    def _cursor_state_path(self) -> Path | None:
+        """Xác định đường dẫn tệp lưu con trỏ xoay vòng mã cổ phiếu cạnh cơ sở dữ liệu."""
+        store = getattr(self.dedup, "store", None)
+        db_path = getattr(store, "db_path", None)
+        if not db_path or str(db_path) == ":memory:":
+            return None
+        return Path(str(db_path)).resolve().parent / ".scraper_symbol_cursors.json"
+
+    def _next_symbol_batch(self) -> list[str]:
+        """Chọn lô mã cổ phiếu kế tiếp theo con trỏ xoay vòng giữa các chu kỳ."""
+        global _SYMBOL_CURSOR
+        total = len(self.watchlist)
+        if self.symbols_per_cycle <= 0 or self.symbols_per_cycle >= total:
+            return list(self.watchlist)
+        state_path = self._cursor_state_path()
+        cursor = _SYMBOL_CURSOR
+        if state_path is not None:
+            try:
+                if state_path.exists():
+                    data = json.loads(state_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("cafef"), int):
+                        cursor = int(data["cafef"])
+                else:
+                    cursor = 0
+            except (OSError, ValueError):
+                pass
+        start = cursor % total
+        batch = [self.watchlist[(start + idx) % total] for idx in range(self.symbols_per_cycle)]
+        next_cursor = (start + self.symbols_per_cycle) % total
+        _SYMBOL_CURSOR = next_cursor
+        if state_path is not None:
+            try:
+                data: dict = {}
+                if state_path.exists():
+                    raw = json.loads(state_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+                data["cafef"] = next_cursor
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = state_path.with_name(f"{state_path.name}.cafef.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, state_path)
+            except (OSError, ValueError):
+                pass
+        return batch
 
     def fetch_list(self) -> list[dict]:
         """Lấy danh sách các bài viết thô từ API mã cổ phiếu và RSS chuyên mục.
@@ -77,7 +128,7 @@ class CafeFScraper(CaptureMixin, BaseScraper):
         """
         self._details_fetched = 0
         items: list[dict] = []
-        for sym in self.watchlist:
+        for sym in self._next_symbol_batch():
             data = self.http.get_json(
                 self.endpoint,
                 params={**self.params, "symbol": sym.lower()},

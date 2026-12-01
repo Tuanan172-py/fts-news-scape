@@ -8,6 +8,9 @@ from datetime import date, timedelta
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 
+from src.analytics.pit_features import load_pit_daily_summary
+from src.analytics.signals import load_hose_holidays, next_session
+
 SHEET_NAME = "Radar chú ý"
 LOOKBACK_DAYS = 6
 MAX_ROWS = 300
@@ -30,17 +33,25 @@ RADAR_FIELDS: list[tuple[str, str, int, str | None]] = [
     ("sent_shift", "Dịch chuyển sentiment", 20, "0.00"),
     ("first_source", "Nguồn đưa tin đầu", 24, None),
     ("coverage_pct", "Độ phủ phân tích (%)", 20, "0.0"),
+    ("code", "Mã", 12, None),
+    ("max_catalyst_score", "Catalyst max", 14, "0.00"),
+    ("n_catalysts", "Số catalyst", 13, "0"),
+    ("net_ent_sent", "Sentiment thực thể", 19, "0.00"),
 ]
 
 
 def _next_session(d: date) -> date:
-    nxt = d + timedelta(days=1)
-    while nxt.weekday() >= 5:
-        nxt += timedelta(days=1)
-    return nxt
+    """Tính ngày giao dịch kế tiếp sau ngày d theo lịch nghỉ lễ HOSE."""
+    return next_session(d, load_hose_holidays())
 
 
-def radar_rows(conn: sqlite3.Connection, entity_ids: set[str], day: str) -> list[dict]:
+def radar_rows(
+    conn: sqlite3.Connection,
+    entity_ids: set[str],
+    day: str,
+    *,
+    registry=None,
+) -> list[dict]:
     """Đọc các dòng tín hiệu của những thực thể người dùng theo dõi quanh ngày giao hàng.
 
     Bảng thiếu hoặc không có dòng thì trả danh sách rỗng và sheet bị bỏ.
@@ -49,6 +60,7 @@ def radar_rows(conn: sqlite3.Connection, entity_ids: set[str], day: str) -> list
         conn: Kết nối chỉ đọc tới DB vận hành.
         entity_ids: Tập entity_id trong đăng ký của người dùng.
         day: Ngày giao hàng ISO `YYYY-MM-DD`.
+        registry: Đối tượng EntityRegistry tùy chọn để ánh xạ mã thân thiện.
 
     Returns:
         Tối đa 300 dòng, mới nhất trước, trong cùng phiên thì chú ý bất thường cao trước.
@@ -73,6 +85,19 @@ def radar_rows(conn: sqlite3.Connection, entity_ids: set[str], day: str) -> list
             rows += [dict(zip(names, r)) for r in cur.fetchall()]
     except sqlite3.OperationalError:
         return []
+
+    pit_map = load_pit_daily_summary(conn, set(ids), lo, hi)
+
+    for r in rows:
+        eid = r.get("entity_id") or ""
+        ent = registry.get(eid) if registry is not None else None
+        r["code"] = (ent.get("code") if ent and ent.get("code") else eid.split(":", 1)[-1])
+        pit = pit_map.get((eid, r.get("trade_date") or ""))
+        if pit:
+            r["max_catalyst_score"] = pit.get("max_catalyst_score")
+            r["n_catalysts"] = pit.get("n_catalysts")
+            r["net_ent_sent"] = pit.get("net_ent_sent")
+
     rows.sort(key=lambda r: (r["trade_date"], r["ama_z"] if r["ama_z"] is not None else -1e9),
               reverse=True)
     return rows[:MAX_ROWS]

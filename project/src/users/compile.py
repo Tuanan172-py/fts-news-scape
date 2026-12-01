@@ -6,6 +6,7 @@ các thực thể không nhận diện được.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import openpyxl
@@ -333,6 +334,63 @@ def compile_all(input_root: str | Path | None = None, registry=None,
 
 
 # ---- manifest bật/tắt user ----------------------------------------------------
+def _load_manifest_doc(
+    input_root: str | Path | None = None,
+    manifest_path: str | Path | None = None,
+) -> dict:
+    """Đọc toàn bộ cấu hình manifest.yaml gồm cờ enabled, default và users."""
+    if manifest_path is not None:
+        mp = Path(manifest_path)
+        if mp.is_dir() or mp.suffix.lower() not in (".yaml", ".yml"):
+            candidates = [mp / "manifest.yaml"]
+            disc_root = mp
+        else:
+            candidates = [mp]
+            disc_root = mp.parent
+    elif input_root is not None:
+        ir = Path(input_root)
+        if ir.is_file() or ir.suffix.lower() in (".yaml", ".yml"):
+            candidates = [ir]
+            disc_root = ir.parent
+        else:
+            candidates = [ir / "manifest.yaml"]
+            disc_root = ir
+    else:
+        candidates = [
+            DEFAULT_SUBSCRIPTIONS_ROOT / "manifest.yaml",
+            REPO_ROOT / "users" / "input" / "manifest.yaml",
+        ]
+        disc_root = (
+            DEFAULT_SUBSCRIPTIONS_ROOT
+            if DEFAULT_SUBSCRIPTIONS_ROOT.exists()
+            else (REPO_ROOT / "users" / "input")
+        )
+
+    for path in candidates:
+        if path.exists():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            users = {str(k): bool(v) for k, v in (data.get("users") or {}).items()}
+            enabled_flag = bool(data.get("enabled", True))
+            if "default" in data and data["default"] is not None:
+                default_flag = bool(data["default"])
+            else:
+                default_flag = False if users else True
+            return {
+                "exists": True,
+                "enabled": enabled_flag,
+                "default": default_flag,
+                "users": users,
+                "root": path.parent,
+            }
+    return {
+        "exists": False,
+        "enabled": True,
+        "default": True,
+        "users": {},
+        "root": disc_root,
+    }
+
+
 def load_manifest(input_root: str | Path | None = None) -> dict[str, bool]:
     """Đọc tệp manifest.yaml để xác định trạng thái kích hoạt của người dùng.
 
@@ -342,24 +400,46 @@ def load_manifest(input_root: str | Path | None = None) -> dict[str, bool]:
     Returns:
         Từ điển ánh xạ từ tên người dùng sang trạng thái bật/tắt (True/False).
     """
-    if input_root is None:
-        candidates = [
-            DEFAULT_SUBSCRIPTIONS_ROOT / "manifest.yaml",
-            REPO_ROOT / "users" / "input" / "manifest.yaml",
-        ]
-    else:
-        candidates = [
-            Path(input_root) / "manifest.yaml",
-            DEFAULT_SUBSCRIPTIONS_ROOT / "manifest.yaml",
-            REPO_ROOT / "users" / "input" / "manifest.yaml",
-        ]
+    return dict(_load_manifest_doc(input_root)["users"])
 
-    for path in candidates:
-        if path.exists():
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            users = data.get("users") or {}
-            return {str(k): bool(v) for k, v in users.items()}
-    return {}
+
+def enabled_users_state(
+    manifest_path: str | Path | None = None,
+    *,
+    input_root: str | Path | None = None,
+    names: list[str] | None = None,
+) -> tuple[bool, set[str]]:
+    """Trả trạng thái đã cấu hình manifest và tập người dùng đang bật nhận tin.
+
+    Phân biệt rõ trường hợp thiếu tệp manifest (`is_configured=False, set()`) với
+    trường hợp tệp manifest chủ đích tắt toàn bộ người dùng (`is_configured=True, set()`).
+
+    Args:
+        manifest_path: Đường dẫn tệp `manifest.yaml` hoặc thư mục đăng ký tùy chọn.
+        input_root: Thư mục gốc chứa tệp manifest và đăng ký tùy chọn.
+        names: Danh sách ứng viên người dùng (nếu None sẽ tự động phát hiện).
+
+    Returns:
+        Tuple `(is_configured, enabled_set)`.
+    """
+    doc = _load_manifest_doc(input_root=input_root, manifest_path=manifest_path)
+    is_configured = bool(doc["exists"])
+    if not doc["enabled"]:
+        return is_configured, set()
+    manifest = doc["users"]
+    default_enabled = doc["default"]
+    if names is None:
+        names_found: set[str] = set()
+        root = Path(doc["root"])
+        if root.exists():
+            for p in root.iterdir():
+                if not p.name.startswith("_"):
+                    if p.is_file() and p.suffix.lower() in (".csv", ".xlsx", ".xlsm"):
+                        names_found.add(_user_from_filename(p.name))
+                    elif p.is_dir():
+                        names_found.add(p.name)
+        names = sorted(names_found | set(manifest))
+    return is_configured, {n for n in names if manifest.get(n, default_enabled)}
 
 
 def enabled_users(input_root: str | Path | None = None,
@@ -373,19 +453,75 @@ def enabled_users(input_root: str | Path | None = None,
     Returns:
         Tập hợp (set) chứa tên các người dùng được kích hoạt.
     """
-    manifest = load_manifest(input_root)
-    if names is None:
-        names_found: set[str] = set()
-        root = Path(input_root) if input_root else (
-            DEFAULT_SUBSCRIPTIONS_ROOT if DEFAULT_SUBSCRIPTIONS_ROOT.exists() else (REPO_ROOT / "users" / "input")
+    _, active = enabled_users_state(input_root=input_root, names=names)
+    return active
+
+
+def validate_active_users(
+    requested: set[str] | list[str] | tuple[str, ...] | None,
+    *,
+    reg=None,
+    manifest_path: str | Path | None = None,
+    allow_disabled: bool = False,
+) -> set[str]:
+    """Xác thực danh sách người dùng theo manifest và sổ đăng ký hiện hành.
+
+    Args:
+        requested: Tập tên người dùng được yêu cầu tường minh; None để lấy các user đang bật.
+        reg: Đối tượng EntityRegistry tùy chọn để đối chiếu đăng ký hợp lệ.
+        manifest_path: Đường dẫn `manifest.yaml` hoặc thư mục đăng ký tùy chọn.
+        allow_disabled: Cho phép chọn user hợp lệ dù đang tắt trong manifest khi True.
+
+    Returns:
+        Tập tên người dùng hợp lệ đã được xác thực.
+
+    Raises:
+        ValueError: Khi danh sách yêu cầu rỗng hoặc chứa người dùng không hợp lệ/đã tắt.
+    """
+    is_configured, manifest_enabled = enabled_users_state(manifest_path=manifest_path)
+    reg_users = set(getattr(reg, "subscriptions", {}).keys()) if reg is not None else None
+
+    if allow_disabled:
+        if reg_users is not None:
+            allowed_pool = reg_users
+        else:
+            doc_users = set(_load_manifest_doc(manifest_path=manifest_path)["users"].keys())
+            allowed_pool = manifest_enabled | doc_users
+    elif is_configured:
+        allowed_pool = (manifest_enabled & reg_users) if reg_users is not None else manifest_enabled
+    else:
+        allowed_pool = reg_users if reg_users is not None else manifest_enabled
+
+    if requested is None:
+        return set(allowed_pool)
+
+    req_set = {str(u).strip() for u in requested if str(u).strip()}
+    if not req_set:
+        raise ValueError("Danh sách người dùng yêu cầu không được rỗng.")
+    invalid = sorted(req_set - allowed_pool)
+    if invalid:
+        raise ValueError(
+            f"Người dùng không hợp lệ hoặc đang tắt trong manifest: {', '.join(invalid)}"
         )
-        if root.exists():
-            for p in root.iterdir():
-                if not p.name.startswith("_"):
-                    if p.is_file() and p.suffix.lower() in (".csv", ".xlsx"):
-                        names_found.add(_user_from_filename(p.name))
-                    elif p.is_dir():
-                        names_found.add(p.name)
-        names = sorted(names_found | set(manifest))
-    return {n for n in names if manifest.get(n, True)}
+    return req_set
+
+
+def resolve_output_root(explicit: str | Path | None = None) -> Path:
+    """Xác định thư mục gốc xuất tệp giao hàng người dùng theo ưu tiên cấu hình.
+
+    Args:
+        explicit: Đường dẫn tường minh truyền qua tham số hoặc CLI.
+
+    Returns:
+        Đường dẫn thư mục gốc xuất báo cáo người dùng.
+    """
+    if explicit is not None and str(explicit).strip():
+        return Path(explicit)
+    pub_dir = os.getenv("NEWS_SCAPE_PUBLISH_DIR", "").strip()
+    if pub_dir:
+        return Path(pub_dir) / "users" / "output"
+    from src.core.config import get_data_paths
+
+    return get_data_paths().users_output
+
 

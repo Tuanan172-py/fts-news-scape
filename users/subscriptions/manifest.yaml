@@ -1,4 +1,10 @@
-# Bật/tắt user cho workflow output. Vắng tên = mặc định BẬT.
+# Bật/tắt user cho workflow output.
 # Thư mục input tên bắt đầu bằng '_' luôn bị bỏ qua.
+enabled: true
+default: false
 users:
   AnPT: true
+  PhoHG: true
+  ThanhTD: true
+  VyPTT: true
+  UyenNNT: true

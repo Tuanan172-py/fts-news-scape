@@ -27,6 +27,8 @@ from src.scrapers import (  # noqa: E402,F401
     baodautu,
     cafef,
     fireant,
+    hnx,
+    hose,
     rss_capture,
     rss_generic,
     tnck,

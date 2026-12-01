@@ -47,50 +47,58 @@ def test_falsification_audit_has_zero_hardcoded_true_stubs():
 
 
 def test_q47_catches_unpatched_iss03_and_passes_when_avail_dt_enforced(monkeypatch):
-    """Q47 phải phát hiện rò rỉ `analyzed_at > cutoff` trên mã nguồn hiện hành và đạt 50/50 khi vá `avail_dt`."""
+    """Q47 phải đạt 50/50 sau khi vá `avail_dt` và bắt được hồi quy nếu chỉ lọc `ingest_dt`."""
     from src.analytics import pit_features
 
     mem = sqlite3.connect(":memory:")
     try:
-        report_pre = falsification_audit.run_falsification_audit(mem, days=14)
-        assert report_pre["passed_questions"] == 49
-        assert report_pre["failed_questions"] == 1
-        assert [q["id"] for q in report_pre["questions"] if not q["passed"]] == ["Q47"]
+        report_post = falsification_audit.run_falsification_audit(mem, days=14)
+        assert report_post["passed_questions"] == 50
+        assert report_post["failed_questions"] == 0
+        assert report_post["all_passed"] is True
 
         orig_build = pit_features.build_pit_feature_rows
 
-        def patched_build(conn, *, cutoff=None, days=30, exclude_pr_csr=True):
+        def regressed_ingest_only(conn, *, cutoff=None, days=30, exclude_pr_csr=True, **kwargs):
             if cutoff is not None:
                 cutoff_dt = pit_features._coerce_cutoff(cutoff)
                 rows = conn.execute(
                     """
-                    SELECT a.url_title_hash, l1.created_at, ag.created_at
+                    SELECT a.url_title_hash, a.published_at, a.fetched_at, l1.created_at, ag.created_at
                     FROM articles a
                     JOIN l1_outputs l1 ON l1.article_id = a.url_title_hash AND l1.dod_pass = 1
                     LEFT JOIN agent_outputs ag ON ag.article_id = a.url_title_hash AND ag.dod_pass = 1
                     """
                 ).fetchall()
-                leaked_ids = []
-                for aid, l1_c, ag_c in rows:
+                backdated_ids = []
+                for aid, pub_raw, fetch_raw, l1_c, ag_c in rows:
+                    ingest_dt = pit_features.pit_ingest_ts(pub_raw, fetch_raw)
                     anal_dt = pit_features.parse_ts(ag_c or l1_c)
-                    if anal_dt is not None and cutoff_dt is not None and anal_dt > cutoff_dt:
-                        leaked_ids.append(aid)
-                if leaked_ids:
-                    conn.execute("SAVEPOINT _test_pit_filter")
+                    if (
+                        ingest_dt is not None
+                        and anal_dt is not None
+                        and cutoff_dt is not None
+                        and ingest_dt <= cutoff_dt
+                        and anal_dt > cutoff_dt
+                    ):
+                        backdated_ids.append((aid, ingest_dt.isoformat(timespec="seconds")))
+                if backdated_ids:
+                    conn.execute("SAVEPOINT _test_pit_regress")
                     try:
-                        marks = ",".join("?" * len(leaked_ids))
-                        conn.execute(f"DELETE FROM l1_outputs WHERE article_id IN ({marks})", leaked_ids)
-                        return orig_build(conn, cutoff=cutoff, days=days, exclude_pr_csr=exclude_pr_csr)
+                        for aid, safe_ts in backdated_ids:
+                            conn.execute("UPDATE l1_outputs SET created_at = ? WHERE article_id = ?", (safe_ts, aid))
+                            conn.execute("UPDATE agent_outputs SET created_at = ? WHERE article_id = ?", (safe_ts, aid))
+                        return orig_build(conn, cutoff=cutoff, days=days, exclude_pr_csr=exclude_pr_csr, **kwargs)
                     finally:
-                        conn.execute("ROLLBACK TO SAVEPOINT _test_pit_filter")
-                        conn.execute("RELEASE SAVEPOINT _test_pit_filter")
-            return orig_build(conn, cutoff=cutoff, days=days, exclude_pr_csr=exclude_pr_csr)
+                        conn.execute("ROLLBACK TO SAVEPOINT _test_pit_regress")
+                        conn.execute("RELEASE SAVEPOINT _test_pit_regress")
+            return orig_build(conn, cutoff=cutoff, days=days, exclude_pr_csr=exclude_pr_csr, **kwargs)
 
-        monkeypatch.setattr(pit_features, "build_pit_feature_rows", patched_build)
-        report_post = falsification_audit.run_falsification_audit(mem, days=14)
-        assert report_post["passed_questions"] == 50
-        assert report_post["failed_questions"] == 0
-        assert report_post["all_passed"] is True
+        monkeypatch.setattr(pit_features, "build_pit_feature_rows", regressed_ingest_only)
+        report_regress = falsification_audit.run_falsification_audit(mem, days=14)
+        assert report_regress["passed_questions"] == 49
+        assert report_regress["failed_questions"] == 1
+        assert [q["id"] for q in report_regress["questions"] if not q["passed"]] == ["Q47"]
     finally:
         mem.close()
 

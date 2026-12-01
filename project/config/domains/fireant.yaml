@@ -9,7 +9,8 @@ auth:
   secret_key: fireant_token     # config/secrets.yaml (gitignored). JWT exp 2036, verified 2026-09-07
 api:
   list_url: "https://restv2.fireant.vn/posts"
-  params: {type: 1, offset: 0, limit: 20}    # symbol inject theo watchlist
+  params: {type: 1, offset: 0, limit: 10}    # symbol inject theo watchlist
+  symbols_per_cycle: 15
   detail_url_template: "https://restv2.fireant.vn/posts/{post_id}"   # SỐ NHIỀU
 detail:
   max_details_per_cycle: 30

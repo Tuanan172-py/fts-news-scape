@@ -10,6 +10,7 @@ LANES = (AUTO, BACKLOG, BENCH)
 # Luồng theo giá trị cột `ops_waves.trigger`. Giá trị lạ thuộc luồng auto để không bỏ sót đợt của daemon.
 _TRIGGER_LANE = {
     "T1": AUTO, "T2": AUTO, "T3": AUTO, "retry": AUTO, "manual": AUTO,
+    "priority_request": AUTO,
     "backlog": BACKLOG, "adhoc": BACKLOG,
     "bench": BENCH,
 }

@@ -64,6 +64,7 @@ POLARITY_NORMALIZE = {
     "pos": "+", "neg": "-", "neu": "0",
     "positive": "+", "negative": "-", "neutral": "0",
 }
+PR_NOISE_EVENT_KINDS: frozenset[str] = frozenset({"PR_CSR", "PR_BRANDING"})
 
 EK_WEIGHTS: dict[str, float] = {
     "EARN": 0.85,
@@ -139,6 +140,42 @@ def parse_vn_numeric_value(span: str) -> float | None:
     return round(val, 4)
 
 
+def unwrap_sentiment(val: Any) -> str:
+    """Chuẩn hóa giá trị sentiment từ chuỗi phẳng v2-lean hoặc từ điển v1.
+
+    Args:
+        val: Giá trị sentiment thô (chuỗi hoặc từ điển chứa khóa `polarity`/`overall`).
+
+    Returns:
+        Chuỗi sentiment đã loại khoảng trắng hai đầu, hoặc chuỗi rỗng nếu không hợp lệ.
+    """
+    if isinstance(val, dict):
+        raw = val.get("polarity")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            raw = val.get("overall")
+        val = raw
+    if isinstance(val, str):
+        return val.strip()
+    return ""
+
+
+def safe_catalyst_score(val: Any) -> float | None:
+    """Kiểm tra và chuyển đổi điểm catalyst_score thành số thực hữu hạn, loại trừ bool.
+
+    Args:
+        val: Giá trị điểm xúc tác thô.
+
+    Returns:
+        Giá trị float hợp lệ, hoặc None nếu giá trị là bool, không phải số hoặc không hữu hạn.
+    """
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    fval = float(val)
+    if not math.isfinite(fval):
+        return None
+    return fval
+
+
 def compute_catalyst_score(
     record: dict,
     *,
@@ -166,8 +203,9 @@ def compute_catalyst_score(
     qf_bonus = 0.15 if has_qf else 0.0
     prim_bonus = 0.05 if has_primary_entity else 0.0
 
-    if ek == "PR_CSR":
-        return round(min(0.15, ek_w * ts_w + spread_bonus * 0.5), 3)
+    if ek in PR_NOISE_EVENT_KINDS:
+        pr_w = EK_WEIGHTS.get("PR_CSR", 0.05)
+        return round(min(0.15, pr_w * ts_w + spread_bonus * 0.5), 3)
 
     raw_score = ek_w * ts_w + qf_bonus + spread_bonus + prim_bonus
     return round(max(0.0, min(1.0, raw_score)), 3)

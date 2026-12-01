@@ -97,11 +97,29 @@ def test_compile_all_skips_underscore_and_flat(tmp_path):
 
 
 def test_enabled_users_manifest(tmp_path):
+    # (a) users không rỗng + bỏ qua default: -> user ngoài danh sách mặc định TẮT
     inp = tmp_path / "subscriptions"
     inp.mkdir(parents=True)
     write_user_csv(inp / "AnPT_news.csv", {"tickers": ["HPG"]})
     write_user_csv(inp / "A_news.csv", {"tickers": ["FPT"]})
     write_user_csv(inp / "_template.csv", {"tickers": ["VCB"]})
+    (inp / "manifest.yaml").write_text("users:\n  AnPT: true\n  A: false\n", encoding="utf-8")
+    assert enabled_users(inp) == {"AnPT"}
+
+    # (a2) user ngoài danh sách khi default bị lược bỏ và users không rỗng -> TẮT
+    write_user_csv(inp / "Unlisted_news.csv", {"tickers": ["VNM"]})
     (inp / "manifest.yaml").write_text("users:\n  A: false\n", encoding="utf-8")
-    assert enabled_users(inp) == {"AnPT"}          # A tắt; _template bỏ; AnPT mặc định bật
+    assert enabled_users(inp) == set()
+
+    # (b) default: true tường minh -> user ngoài danh sách mặc định BẬT
+    (inp / "manifest.yaml").write_text("default: true\nusers:\n  A: false\n", encoding="utf-8")
+    assert enabled_users(inp) == {"AnPT", "Unlisted"}
+
+    # (c) default: false tường minh -> user ngoài danh sách TẮT
+    (inp / "manifest.yaml").write_text("default: false\nusers:\n  AnPT: true\n", encoding="utf-8")
+    assert enabled_users(inp) == {"AnPT"}
+
+    # (d) thiếu tệp manifest -> tất cả user phát hiện được đều BẬT
+    (inp / "manifest.yaml").unlink()
+    assert enabled_users(inp) == {"A", "AnPT", "Unlisted"}
 

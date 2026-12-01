@@ -551,7 +551,43 @@ class WaveSteps:
                     ),
                     dedup_key=f"deliver_lock:{spec.wave_id}",
                 )
+            self._dispatch_catalyst_alerts(spec)
             return res.ok
+
+    def _dispatch_catalyst_alerts(self, spec: WaveSpec) -> None:
+        """Phát cảnh báo chất xúc tác tức thì từ sự kiện CDC mới, theo cơ chế best-effort."""
+        from src.db.preflight import resolve_db_path
+
+        db_path = self._monocle_db or resolve_db_path()
+        if not db_path.exists():
+            return
+        try:
+            from src.notifier.catalyst_alert import dispatch_catalyst_alerts
+
+            stats = dispatch_catalyst_alerts(
+                db_path,
+                ops_store=self.store,
+                cfg=self.cfg,
+                data_dir=self.paths.data_dir,
+            )
+            if stats.get("alerted", 0) > 0:
+                self.store.emit(
+                    "catalyst.dispatched",
+                    f"{spec.wave_id}: đã phát {stats['alerted']} cảnh báo chất xúc tác",
+                    actor="wave",
+                    wave_id=spec.wave_id,
+                    step="deliver",
+                    data=stats,
+                )
+        except Exception as exc:  # noqa: BLE001 — cảnh báo lỗi không làm hỏng bước giao hàng
+            self.store.emit(
+                "catalyst.dispatch_error",
+                f"{spec.wave_id}: {exc}"[:300],
+                level="warn",
+                actor="wave",
+                wave_id=spec.wave_id,
+                step="deliver",
+            )
 
     def finalize(self, spec: WaveSpec, status: str, reason: str, *,
                  resume_on_breaker: bool = False, counts_as_failure: bool = False,
@@ -591,6 +627,27 @@ class WaveSteps:
                         level=level, actor="wave", wave_id=spec.wave_id, data=summary)
         if status == "DONE":
             self.store.set_state("fail_streak", "0")
+            if clean or spec.trigger == "priority_request":
+                raw_ids = self.store.get_state(f"priority_req_ids:{spec.wave_id}")
+                req_ids = None
+                if raw_ids:
+                    try:
+                        req_ids = json.loads(raw_ids)
+                    except (TypeError, ValueError):
+                        req_ids = None
+                n_fulfilled = self.store.fulfill_priority_requests(
+                    spec.wave_id,
+                    request_ids=req_ids,
+                )
+                self.store.set_state(f"priority_req_ids:{spec.wave_id}", None)
+                if n_fulfilled > 0:
+                    self.store.emit(
+                        "priority.fulfilled",
+                        f"{spec.wave_id}: đã xử lý {n_fulfilled} yêu cầu ưu tiên",
+                        actor="wave",
+                        wave_id=spec.wave_id,
+                        data={"count": n_fulfilled},
+                    )
             if not clean:
                 return status
             streak_clean = int(self.store.get_state("clean_streak", "0") or 0) + 1
@@ -622,6 +679,8 @@ class WaveSteps:
                 self.store.alert("info", f"Đợt {spec.wave_id} ({spec.target_date}) xong: {reason}",
                                  dedup_key=None)
             return status
+        if status in ("FAILED", "CANCELLED"):
+            self.store.set_state(f"priority_req_ids:{spec.wave_id}", None)
         self.store.set_state("clean_streak", "0")
         if counts_as_failure:
             minutes = int(self.cfg["wave"].get("cooldown_minutes", 0) or 0)

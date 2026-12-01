@@ -118,6 +118,21 @@ CREATE TABLE IF NOT EXISTS ops_commands (
   result TEXT,
   processed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ops_priority_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target TEXT NOT NULL,
+  reason TEXT,
+  requested_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  fulfilled_wave_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ops_priority_status ON ops_priority_requests(status, requested_at);
+CREATE TABLE IF NOT EXISTS ops_catalyst_seen (
+  dedup_key TEXT PRIMARY KEY,
+  article_id TEXT,
+  story_id TEXT,
+  alerted_at TEXT NOT NULL
+);
 """
 
 
@@ -513,9 +528,10 @@ class OpsStore:
         marks = ",".join("?" * len(RELEASED_WAVE_STATUSES))
         with self.conn() as c:
             rows = c.execute(
-                "SELECT DISTINCT a.article_id FROM ops_wave_articles a "
-                "JOIN ops_waves w ON w.wave_id = a.wave_id "
-                f"WHERE w.status NOT IN ({marks})", RELEASED_WAVE_STATUSES).fetchall()
+                "SELECT DISTINCT article_id FROM ops_wave_articles "
+                f"WHERE wave_id IN (SELECT wave_id FROM ops_waves WHERE status NOT IN ({marks}))",
+                RELEASED_WAVE_STATUSES,
+            ).fetchall()
         return {r[0] for r in rows}
 
     def release_stale_waves(
@@ -641,3 +657,99 @@ class OpsStore:
         with self.conn() as c:
             return c.execute("SELECT * FROM ops_commands WHERE id = ?",
                              (command_id,)).fetchone()
+
+    # ── yêu cầu ưu tiên và khử trùng cảnh báo catalyst ────────────────────────
+    def pending_priority_requests(self) -> list[sqlite3.Row]:
+        """Liệt kê các yêu cầu làm tươi ưu tiên đang chờ xử lý, cũ trước.
+
+        Returns:
+            Danh sách hàng từ bảng `ops_priority_requests`.
+        """
+        with self.conn() as c:
+            return c.execute(
+                "SELECT * FROM ops_priority_requests WHERE status = 'pending' ORDER BY id ASC"
+            ).fetchall()
+
+    def fulfill_priority_requests(
+        self,
+        wave_id: str,
+        *,
+        request_ids: list[int] | None = None,
+        before_ts: str | None = None,
+    ) -> int:
+        """Đánh dấu đã hoàn thành các yêu cầu làm tươi ưu tiên gắn với đợt.
+
+        Args:
+            wave_id: Mã đợt đã hoàn tất xử lý.
+            request_ids: Danh sách mã yêu cầu cụ thể đã snapshot lúc mở đợt; nếu None thì
+                dùng mốc `before_ts` hoặc thời điểm mở đợt để tránh nuốt yêu cầu mới.
+            before_ts: Mốc thời gian giới hạn thay thế khi không có `request_ids`.
+
+        Returns:
+            Số lượng yêu cầu đã chuyển từ `pending` sang `fulfilled`.
+        """
+        if request_ids is not None:
+            clean_ids = [int(i) for i in request_ids]
+            if not clean_ids:
+                return 0
+            marks = ",".join("?" * len(clean_ids))
+            with self.conn() as c:
+                cur = c.execute(
+                    "UPDATE ops_priority_requests "
+                    "SET status = 'fulfilled', fulfilled_wave_id = ? "
+                    f"WHERE status = 'pending' AND id IN ({marks})",
+                    [wave_id, *clean_ids],
+                )
+                return int(cur.rowcount)
+        with self.conn() as c:
+            cutoff = before_ts
+            if cutoff is None:
+                wrow = c.execute(
+                    "SELECT opened_at FROM ops_waves WHERE wave_id = ?",
+                    (wave_id,),
+                ).fetchone()
+                cutoff = wrow["opened_at"] if wrow and wrow["opened_at"] else iso()
+            cur = c.execute(
+                "UPDATE ops_priority_requests "
+                "SET status = 'fulfilled', fulfilled_wave_id = ? "
+                "WHERE status = 'pending' AND requested_at <= ?",
+                (wave_id, cutoff),
+            )
+            return int(cur.rowcount)
+
+    def is_catalyst_seen(self, dedup_key: str) -> bool:
+        """Kiểm tra khóa câu chuyện hoặc bài viết đã phát cảnh báo catalyst trước đó chưa.
+
+        Args:
+            dedup_key: Khóa khử trùng (story_id hoặc article_id).
+
+        Returns:
+            True nếu đã tồn tại trong `ops_catalyst_seen`.
+        """
+        with self.conn() as c:
+            row = c.execute(
+                "SELECT 1 FROM ops_catalyst_seen WHERE dedup_key = ? LIMIT 1",
+                (dedup_key,),
+            ).fetchone()
+        return row is not None
+
+    def mark_catalyst_seen(
+        self,
+        dedup_key: str,
+        *,
+        article_id: str = "",
+        story_id: str | None = None,
+    ) -> None:
+        """Ghi nhận khóa câu chuyện hoặc bài viết đã phát cảnh báo catalyst.
+
+        Args:
+            dedup_key: Khóa khử trùng (story_id hoặc article_id).
+            article_id: Mã bài viết gắn với cảnh báo.
+            story_id: Mã cụm câu chuyện nếu có.
+        """
+        with self.conn() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO ops_catalyst_seen(dedup_key, article_id, story_id, alerted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (dedup_key, article_id, story_id, iso()),
+            )

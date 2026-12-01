@@ -1,11 +1,24 @@
 name: hose
-enabled: false   # disabled 2026-08-03: focus on cafef + vietstock only
-method: rss
+enabled: true
+method: hose
 rate_limit: 3.0
 timeout: 30
+language: vi
+base_url: "https://www.hsx.vn/"
 rss:
   feeds:
     - {url: "https://api.hsx.vn/n/api/v1/News/NewsByCateFeed/21", name: "HOSE Tổ chức niêm yết"}
     - {url: "https://api.hsx.vn/n/api/v1/News/NewsByCateFeed/22", name: "HOSE Thành viên"}
-detail: {extract_full: false, max_details_per_cycle: 0}
-pitfalls: "LAYER 0 chính thống. Site là React SPA — detail page không parse được, title công bố là signal chính → summary-only. BOM utf-8. 10 items/feed. Verified 2026-07-25 (probe report 02)."
+detail:
+  extract_full: true
+  max_details_per_cycle: 30
+  detail_api_template: "https://api.hsx.vn/n/api/v1/1/news/{news_id}"
+  media_api_template: "https://api.hsx.vn/m/api/v1/1/mediafiles/1/{news_id}?pageIndex=1&pageSize=20"
+capture:
+  raw_dir: "data/raw_html"
+  min_body_bytes: 256
+compliance:
+  respect_robots: true
+  proxy_rotation: false
+  proxies: []
+pitfalls: "LAYER 0 chính thống. Web là React SPA; lấy chi tiết từ API JSON https://api.hsx.vn/n/api/v1/1/news/{id} và đính kèm https://api.hsx.vn/m/api/v1/1/mediafiles/1/{id} để lưu Bronze JSON. BOM utf-8. 10 items/feed."

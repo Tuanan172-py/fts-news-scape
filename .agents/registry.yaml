@@ -118,9 +118,9 @@ agents:
     entrypoint: "project/scripts/write_user_output.py"
     cli: 'scripts/write_user_output.py --date <date|all>'
     io_boundary:
-      read:  ["data/monocle.db (l1_outputs + agent_outputs)", "users/input/manifest.yaml"]
+      read:  ["resolve_db_path() (l1_outputs + agent_outputs + story_clusters)", "users/subscriptions/manifest.yaml"]
       write: ["users/output/<user>/<date>.xlsx"]
-    responsibility: "Phân tuyến theo Watchlist, xuất Excel đơn sắc; Idempotency Skip Guard chống ghi thừa."
+    responsibility: "Phân tuyến theo Watchlist, xuất Excel đơn sắc chuẩn ADR-0024; Idempotency Skip Guard chống ghi thừa."
     cost_budget: { tokens_per_item: 0 }
     owner_rules: ["03-io-concurrency-guardrails"]
 
@@ -190,7 +190,7 @@ agents:
     cli: 'scripts/signal_build.py --days 30   # morninger gọi sau cụm hoá, giãn 30 phút'
     io_boundary:
       read:  ["data/monocle.db (articles, l1_outputs, agent_outputs, cluster_members)"]
-      write: ["data/monocle.db (signal_daily, entity_links, source_profile)"]
+      write: ["data/monocle.db (signal_daily, entity_links, source_profile, pit_features)"]
     responsibility: >-
       Dựng lại bảng tín hiệu insight phái sinh: chú ý bất thường, sentiment hiệu chỉnh,
       liên kết thực thể và hồ sơ nguồn. Chỉ tổng hợp số học trên kết quả mô hình đã có.
@@ -249,6 +249,34 @@ agents:
       với ngưỡng nào. Không tự chạy hành động — chỉ gợi ý.
     cost_budget: { tokens_per_item: 0 }
     owner_rules: ["04-harness-durable-invariants"]
+
+  - id: lakehouse-publisher
+    class: operator
+    status: active
+    entrypoint: "project/scripts/lakehouse_publish.py"
+    cli: 'scripts/lakehouse_publish.py --days 14 --verify'
+    io_boundary:
+      read:  ["data/monocle.db (mode=ro: articles, l1_outputs, agent_outputs, story_clusters, pit_features, signal_daily)"]
+      write: ["NEWS_SCAPE_PUBLISH_DIR/parquet/** (articles, pit_features, signal_daily)", "NEWS_SCAPE_PUBLISH_DIR/_manifest/latest.json"]
+    responsibility: >-
+      Xuất kho dữ liệu Lakehouse Parquet ZSTD phân vùng theo ngày và cập nhật
+      manifest SHA-256 nguyên tử phục vụ NewsLakehouseClient.
+    cost_budget: { tokens_per_item: 0 }
+    owner_rules: ["03-io-concurrency-guardrails", "07-agent-registry-governance"]
+
+  - id: catalyst-alerter
+    class: operator
+    status: active
+    entrypoint: "project/src/notifier/catalyst_alert.py"
+    cli: 'WaveSteps._deliver() / OpsDaemon.catalyst_alert_tick()'
+    io_boundary:
+      read:  ["data/monocle.db (delivery_events, articles, l1_outputs, agent_outputs)", "users/subscriptions/manifest.yaml"]
+      write: ["data/notifications/catalyst_alerts-*.jsonl", "data/notifications/catalyst_alerts-*.log", "ops.db (ops_alerts, state)"]
+    responsibility: >-
+      Đọc gia tăng sự kiện CDC delivery_events, triệt tiêu PR/CSR, lọc thực thể chính
+      theo watchlist và phát thẻ cảnh báo xúc tác tức thì.
+    cost_budget: { tokens_per_item: 0 }
+    owner_rules: ["03-io-concurrency-guardrails", "07-agent-registry-governance"]
 
   # ──────────────────── COGNITIVE AGENTS (active) ───────────────────
   # ─────────── AGENT HỢP NHẤT — đường mặc định từ 2026-09-18 ───────────
@@ -395,14 +423,16 @@ agents:
 
   - id: daily-brief-synthesizer
     class: cognitive
-    status: draft
+    status: active
     model: flash
+    entrypoint: "project/scripts/build_daily_brief.py"
+    cli: 'scripts/build_daily_brief.py --date <YYYY-MM-DD|today> --mode auto'
     skill: .agents/skills/daily-brief-synthesizer/SKILL.md
     stage_role: post-delivery
     io_boundary:
-      read:  ["data/monocle.db (agent_outputs + l1_outputs)", "users/input/manifest.yaml"]
+      read:  ["resolve_db_path() (articles + l1_outputs + agent_outputs + cluster_members + signal_daily)", "users/subscriptions/manifest.yaml"]
       write: ["users/output/<user>/brief-<date>.md"]
-    tools_allowed: [view_file, write_to_file]
+    tools_allowed: []
     dod_contract: dod-gatekeeper#brief
     cost_budget: { tokens_per_item: 2000, wave_batch: 1, concurrency: 1 }
     kpis: [brief_grounding_rate, user_watchlist_coverage_pct]

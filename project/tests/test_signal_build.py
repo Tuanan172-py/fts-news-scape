@@ -92,9 +92,11 @@ def cell(result, entity, day):
     (datetime(2026, 9, 25, 15, 0, tzinfo=VN), date(2026, 9, 28)),    # thứ Sáu sau giờ đóng cửa
     (datetime(2026, 9, 26, 10, 0, tzinfo=VN), date(2026, 9, 28)),    # thứ Bảy
     (datetime(2026, 9, 27, 23, 0, tzinfo=VN), date(2026, 9, 28)),    # Chủ nhật
-    (datetime(2026, 9, 28, 14, 45, tzinfo=VN), date(2026, 9, 28)),   # đúng giờ đóng cửa vẫn trong phiên
+    (datetime(2026, 9, 28, 14, 44, tzinfo=VN), date(2026, 9, 28)),   # trước 14:45 vẫn trong phiên
+    (datetime(2026, 9, 28, 14, 45, tzinfo=VN), date(2026, 9, 29)),   # từ 14:45 trở đi chuyển sang T+1
     (datetime(2026, 9, 28, 14, 46, tzinfo=VN), date(2026, 9, 29)),
-    (datetime(2026, 9, 25, 14, 45, tzinfo=VN), date(2026, 9, 25)),
+    (datetime(2026, 9, 25, 14, 44, tzinfo=VN), date(2026, 9, 25)),
+    (datetime(2026, 9, 25, 14, 45, tzinfo=VN), date(2026, 9, 28)),
 ])
 def test_trade_date_mapping(ts, expected):
     assert sg.trade_date_of(ts) == expected

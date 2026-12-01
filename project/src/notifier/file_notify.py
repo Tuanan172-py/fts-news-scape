@@ -6,7 +6,7 @@ Cung cấp lớp FileNotifier đối chiếu bài viết với các quy tắc th
 
 from __future__ import annotations
 
-from src.core.config import resolve_project_path
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 from loguru import logger
 
+from src.core.config import resolve_data_path, resolve_project_path
 from src.core.models import VN_TZ, Article, ScrapeResult
 
 
@@ -30,7 +31,15 @@ class FileNotifier:
         config_path: str = "config/notifications.yaml",
         out_dir: str = "data/notifications",
     ):
-        self.out_dir = Path(resolve_project_path(out_dir))
+        p_out = Path(out_dir)
+        if p_out.is_absolute():
+            self.out_dir = p_out
+        elif (os.getenv("MONOCLE_DATA_DIR") or "").strip() and (
+            p_out.parts and p_out.parts[0].lower() == "data"
+        ):
+            self.out_dir = Path(resolve_data_path(out_dir))
+        else:
+            self.out_dir = Path(resolve_project_path(out_dir))
         self.rules = []
         p = Path(config_path)
         if p.exists():
@@ -135,3 +144,10 @@ class FileNotifier:
         line = f"{datetime.now(VN_TZ):%H:%M:%S} [cycle] " + " | ".join(parts)
         print(line)
         logger.info("Cycle summary: {}", " | ".join(parts))
+
+
+def dispatch_catalyst_alerts(*args, **kwargs):
+    """Chuyển tiếp gọi bộ phát cảnh báo chất xúc tác tức thì từ luồng CDC."""
+    from src.notifier.catalyst_alert import dispatch_catalyst_alerts as _dispatch
+
+    return _dispatch(*args, **kwargs)

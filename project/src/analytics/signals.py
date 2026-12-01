@@ -10,11 +10,31 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+
+from src.agent.article_contract import PR_NOISE_EVENT_KINDS, unwrap_sentiment
 
 VN_TZ = timezone(timedelta(hours=7))
 
-ENTITY_PREFIXES = ("TICKER:", "IND_GICS3:", "MACRO", "ASSET_CLASS:")
+ENTITY_PREFIXES = (
+    "TICKER:",
+    "IND_GICS1:",
+    "IND_GICS2:",
+    "IND_GICS3:",
+    "MACRO",
+    "ASSET_CLASS:",
+    "INDEX:",
+    "INSTITUTION:",
+)
 LINK_PREFIXES = ("TICKER:", "IND_GICS3:")
+LEGACY_EVENT_KIND_MAP: dict[str, str] = {
+    "PR_BRANDING": "PR_CSR",
+    "EARNINGS_FINANCE": "EARN",
+    "CORP_ACTION_MA": "MA_OWN",
+    "LEGAL_RISK": "REG_LEGAL",
+    "MACRO_POLICY": "MACRO_POL",
+    "MARKET_MICROSTRUCTURE": "MKT_FLOW",
+}
 MARKET_CLOSE = (14, 45)
 BASELINE_SESSIONS = 20
 MIN_BASELINE_SESSIONS = 5
@@ -62,6 +82,7 @@ DEFAULT_HOSE_HOLIDAYS: frozenset[date] = frozenset(
         "2025-04-07",
         "2025-04-30",
         "2025-05-01",
+        "2025-05-02",
         "2025-09-01",
         "2025-09-02",
         "2026-01-01",
@@ -74,10 +95,85 @@ DEFAULT_HOSE_HOLIDAYS: frozenset[date] = frozenset(
         "2026-04-27",
         "2026-04-30",
         "2026-05-01",
+        "2026-08-31",
         "2026-09-01",
         "2026-09-02",
     )
 )
+
+
+def _calendar_candidates(path: Path | None = None) -> list[Path]:
+    if path is not None:
+        return [Path(path)]
+    proj_root = Path(__file__).resolve().parents[2]
+    return [
+        proj_root / "config" / "trading_calendar.json",
+        proj_root.parent / "config" / "trading_calendar.json",
+        Path.home() / ".gemini" / "config" / "plugins" / "fpts-market-intel" / "config" / "trading_calendar.json",
+    ]
+
+
+def _extract_calendar_holidays(doc: dict[str, Any]) -> tuple[set[date], set[int], set[int]]:
+    holidays: set[date] = set()
+    years: set[int] = set()
+    unverified: set[int] = set()
+    for d_str in doc.get("holidays") or []:
+        holidays.add(date.fromisoformat(str(d_str)[:10]))
+    years_map = doc.get("years") or {}
+    if isinstance(years_map, dict):
+        for y_key, entry in years_map.items():
+            try:
+                y_int = int(y_key)
+            except (TypeError, ValueError):
+                continue
+            years.add(y_int)
+            if isinstance(entry, dict):
+                if not entry.get("verified"):
+                    unverified.add(y_int)
+                for d_str in entry.get("holidays") or []:
+                    holidays.add(date.fromisoformat(str(d_str)[:10]))
+    return holidays, years, unverified
+
+
+def load_trading_calendar(path: Path | None = None) -> dict[str, Any]:
+    """Nạp đầy đủ thông tin lịch giao dịch HOSE (hỗ trợ cả `trading-calendar/1` và dạng phẳng).
+
+    Args:
+        path: Đường dẫn tùy chọn tới tệp `trading_calendar.json`.
+
+    Returns:
+        Từ điển gồm `holidays`, `years`, `unverified`, `schema`, và `path`.
+    """
+    holidays = set(DEFAULT_HOSE_HOLIDAYS)
+    years: set[int] = set()
+    unverified: set[int] = set()
+    schema = "default"
+    loaded_path: str | None = None
+
+    for cand in _calendar_candidates(path):
+        if not cand.exists():
+            continue
+        try:
+            doc = json.loads(cand.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        cal_hols, cal_years, cal_unv = _extract_calendar_holidays(doc)
+        holidays.update(cal_hols)
+        years.update(cal_years)
+        unverified.update(cal_unv)
+        schema = str(doc.get("schema") or schema)
+        loaded_path = str(cand)
+        break
+
+    return {
+        "holidays": holidays,
+        "years": years,
+        "unverified": unverified,
+        "schema": schema,
+        "path": loaded_path,
+    }
 
 
 def load_hose_holidays(path: Path | None = None) -> set[date]:
@@ -89,27 +185,7 @@ def load_hose_holidays(path: Path | None = None) -> set[date]:
     Returns:
         Tập các ngày `date` sàn HOSE nghỉ giao dịch.
     """
-    out = set(DEFAULT_HOSE_HOLIDAYS)
-    candidates: list[Path] = []
-    if path is not None:
-        candidates.append(Path(path))
-    else:
-        proj_root = Path(__file__).resolve().parents[2]
-        candidates.extend([
-            proj_root / "config" / "trading_calendar.json",
-            proj_root.parent / "config" / "trading_calendar.json",
-            Path.home() / ".gemini" / "config" / "plugins" / "fpts-market-intel" / "config" / "trading_calendar.json",
-        ])
-    for cand in candidates:
-        if not cand.exists():
-            continue
-        try:
-            doc = json.loads(cand.read_text(encoding="utf-8")) or {}
-            for d_str in doc.get("holidays") or []:
-                out.add(date.fromisoformat(str(d_str)[:10]))
-        except (OSError, ValueError, TypeError):
-            continue
-    return out
+    return set(load_trading_calendar(path)["holidays"])
 
 
 @dataclass
@@ -126,6 +202,8 @@ class Art:
     role: str
     novelty: str | None
     entity_sentiments: dict[str, int] = field(default_factory=dict)
+    event_kind: str | None = None
+    ingest_ts: datetime | None = None
 
     def sentiment_for(self, entity_id: str) -> int | None:
         """Lấy điểm sắc thái gắn riêng với thực thể hoặc mặc định theo sắc thái bài viết.
@@ -161,7 +239,7 @@ def next_session(d: date, holidays: set[date] | None = None) -> date:
 def trade_date_of(ts: datetime, holidays: set[date] | None = None) -> date:
     """Xác định phiên giao dịch chịu tác động đầu tiên của một tin theo lịch HOSE.
 
-    Tin đăng sau 14:45, vào cuối tuần hoặc vào ngày nghỉ lễ HOSE được tính cho phiên
+    Tin đăng từ 14:45 trở đi, vào cuối tuần hoặc vào ngày nghỉ lễ HOSE được tính cho phiên
     giao dịch mở cửa kế tiếp.
 
     Args:
@@ -175,7 +253,7 @@ def trade_date_of(ts: datetime, holidays: set[date] | None = None) -> date:
     d = ts.date()
     if d.weekday() >= 5 or d in hol:
         return next_session(d, hol)
-    if (ts.hour, ts.minute) > MARKET_CLOSE:
+    if (ts.hour, ts.minute) >= MARKET_CLOSE:
         return next_session(d, hol)
     return d
 
@@ -254,7 +332,7 @@ def parse_ts(raw: str | None) -> datetime | None:
 def sentiment_score(raw_json: str | None) -> int | None:
     """Đọc sentiment số (+1, 0, -1) từ đầu ra phân tích của mô hình.
 
-    Chấp nhận dạng chuỗi của `agent-output-v2-lean` và dạng đối tượng có `polarity` của bản cũ.
+    Hỗ trợ chuỗi phẳng (`sentiment`/`sn`) và đối tượng lồng (`polarity`/`overall`) không phân biệt hoa thường.
 
     Args:
         raw_json: Nội dung cột `agent_outputs.output_json`.
@@ -265,12 +343,15 @@ def sentiment_score(raw_json: str | None) -> int | None:
     if not raw_json:
         return None
     try:
-        val = json.loads(raw_json).get("sentiment")
-    except (ValueError, AttributeError):
+        doc = json.loads(raw_json)
+    except (ValueError, TypeError):
         return None
-    if isinstance(val, dict):
-        val = val.get("polarity")
-    return _SENTIMENT_SCORE.get(val) if isinstance(val, str) else None
+    if not isinstance(doc, dict):
+        return None
+    val = unwrap_sentiment(doc.get("sentiment"))
+    if not val:
+        val = unwrap_sentiment(doc.get("sn"))
+    return _SENTIMENT_SCORE.get(val.lower()) if val else None
 
 
 def entity_ids(raw_json: str | None, prefixes: tuple[str, ...] = ENTITY_PREFIXES) -> frozenset[str]:
@@ -290,7 +371,9 @@ def entity_ids(raw_json: str | None, prefixes: tuple[str, ...] = ENTITY_PREFIXES
     except (ValueError, AttributeError):
         return frozenset()
     return frozenset(e["entity_id"] for e in ents
-                     if isinstance(e, dict) and isinstance(e.get("entity_id"), str)
+                     if isinstance(e, dict)
+                     and e.get("in_list") is not False
+                     and isinstance(e.get("entity_id"), str)
                      and e["entity_id"].startswith(prefixes))
 
 
@@ -311,7 +394,7 @@ def entity_sentiment_map(raw_json: str | None) -> dict[str, int]:
         return {}
     out: dict[str, int] = {}
     for e in ents:
-        if not isinstance(e, dict):
+        if not isinstance(e, dict) or e.get("in_list") is False:
             continue
         eid = e.get("entity_id")
         raw_sent = e.get("ent_sentiment")
@@ -335,6 +418,33 @@ def zscore(value: float, sample: list[float]) -> float:
     return (value - statistics.fmean(sample)) / max(statistics.pstdev(sample), Z_SD_FLOOR)
 
 
+def normalize_event_kind(raw: str | None) -> str | None:
+    """Chuẩn hóa mã phân loại sự kiện từ cả ADR-0032 cũ và ADR-0024 mới.
+
+    Args:
+        raw: Chuỗi `event_kind` hoặc `ek` thô từ đầu ra mô hình.
+
+    Returns:
+        Mã sự kiện viết hoa đã ánh xạ về chuẩn ADR-0024 (hoặc giữ nguyên nếu chưa có ánh xạ), hoặc None.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = raw.strip().upper()
+    return LEGACY_EVENT_KIND_MAP.get(norm, norm)
+
+
+def _extract_event_kind(raw_json: str | None) -> str | None:
+    if not raw_json:
+        return None
+    try:
+        doc = json.loads(raw_json) or {}
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    return normalize_event_kind(doc.get("event_kind") or doc.get("ek"))
+
+
 def _evidence_novelty(raw: str | None) -> str | None:
     if not raw:
         return None
@@ -345,58 +455,110 @@ def _evidence_novelty(raw: str | None) -> str | None:
     return val if isinstance(val, str) else None
 
 
-def load_data(conn: sqlite3.Connection, since_day: str) -> tuple[list[Art], Counter]:
+def load_data(
+    conn: sqlite3.Connection,
+    since_day: str,
+    *,
+    cutoff_dt: datetime | None = None,
+) -> tuple[list[Art], Counter]:
     """Đọc các bài đã phân tích đạt và đếm số bài đăng mỗi phiên giao dịch theo mốc PIT.
 
     Args:
         conn: Kết nối tới DB vận hành.
-        since_day: Ngày ISO `YYYY-MM-DD` là mốc dưới theo thời điểm đăng.
+        since_day: Ngày ISO `YYYY-MM-DD` là mốc dưới theo ngày giao dịch PIT.
+        cutoff_dt: Mốc thời gian cắt trên Point-in-Time; loại bỏ bài có mốc khả dụng sau ngưỡng này.
 
     Returns:
         Bộ (danh sách Art có ít nhất một thực thể, Counter trade_date -> tổng số bài đăng).
     """
-    expr = "COALESCE(NULLIF(a.published_at, ''), a.fetched_at)"
+    since_d = date.fromisoformat(since_day[:10])
+    sql_since = (since_d - timedelta(days=7)).isoformat()
     holidays = load_hose_holidays()
     totals: Counter = Counter()
-    for pub_raw, fetch_raw in conn.execute(
-        f"SELECT a.published_at, a.fetched_at FROM articles a WHERE {expr} >= ?", (since_day,)
-    ):
+    try:
+        tot_rows = conn.execute(
+            """
+            SELECT a.published_at, a.fetched_at FROM articles a WHERE a.published_at >= ?
+            UNION ALL
+            SELECT a.published_at, a.fetched_at FROM articles a
+            WHERE a.published_at IS NULL OR a.published_at = ''
+            """,
+            (sql_since,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return [], totals
+    for pub_raw, fetch_raw in tot_rows:
         ts = pit_ingest_ts(pub_raw, fetch_raw)
         if ts:
-            totals[trade_date_of(ts, holidays)] += 1
+            if cutoff_dt is not None and ts > cutoff_dt:
+                continue
+            td = trade_date_of(ts, holidays)
+            if td >= since_d:
+                totals[td] += 1
     try:
-        rows = conn.execute(f"""
+        rows = conn.execute(
+            """
+            WITH cand AS (
+                SELECT url_title_hash AS article_id FROM articles WHERE published_at >= ?
+                UNION
+                SELECT url_title_hash AS article_id FROM articles
+                WHERE published_at IS NULL OR published_at = ''
+                UNION
+                SELECT article_id FROM l1_outputs WHERE dod_pass = 1 AND created_at >= ?
+                UNION
+                SELECT article_id FROM agent_outputs WHERE dod_pass = 1 AND created_at >= ?
+            )
             SELECT a.url_title_hash, a.source_domain, a.published_at, a.fetched_at,
-                   l1.output_json, ag.output_json, cm.cluster_id, cm.role, cm.evidence
-            FROM articles a
-            JOIN l1_outputs l1 ON l1.article_id = a.url_title_hash AND l1.dod_pass = 1
+                   l1.output_json, l1.created_at, ag.output_json, ag.created_at,
+                   cm.cluster_id, cm.role, cm.evidence
+            FROM cand c
+            CROSS JOIN articles a ON a.url_title_hash = c.article_id
+            CROSS JOIN l1_outputs l1 ON l1.article_id = a.url_title_hash AND l1.dod_pass = 1
                  AND COALESCE(l1.l1_source, 'agent') <> 'code_first'
-            LEFT JOIN (SELECT o.article_id, o.output_json FROM agent_outputs o
-                       JOIN (SELECT article_id, MAX(id) AS id FROM agent_outputs
-                             WHERE dod_pass = 1 GROUP BY article_id) m ON m.id = o.id) ag
-                 ON ag.article_id = a.url_title_hash
+            LEFT JOIN (
+                SELECT o.article_id, o.output_json, o.created_at
+                FROM agent_outputs o
+                JOIN (
+                    SELECT article_id, MAX(id) AS id
+                    FROM agent_outputs
+                    WHERE dod_pass = 1 AND article_id IN (SELECT article_id FROM cand)
+                    GROUP BY article_id
+                ) m ON m.id = o.id
+            ) ag ON ag.article_id = a.url_title_hash
             LEFT JOIN cluster_members cm ON cm.article_id = a.url_title_hash
-            WHERE {expr} >= ?""", (since_day,)).fetchall()
+            """,
+            (sql_since, sql_since, sql_since),
+        ).fetchall()
     except sqlite3.OperationalError:
         return [], totals
     arts: list[Art] = []
-    for aid, src, pub_raw, fetch_raw, l1, ag, cid, role, ev in rows:
-        ts = pit_ingest_ts(pub_raw, fetch_raw)
+    for aid, src, pub_raw, fetch_raw, l1, l1_created, ag, ag_created, cid, role, ev in rows:
+        ingest_ts = pit_ingest_ts(pub_raw, fetch_raw)
         ents = entity_ids(l1)
-        if ts is None or not ents:
+        if ingest_ts is None or not ents:
+            continue
+        anal_candidates = [d for d in (parse_ts(ag_created), parse_ts(l1_created)) if d is not None]
+        anal_ts = max(anal_candidates) if anal_candidates else None
+        avail_ts = max(ingest_ts, anal_ts) if anal_ts is not None else ingest_ts
+        if cutoff_dt is not None and avail_ts > cutoff_dt:
+            continue
+        td = trade_date_of(avail_ts, holidays)
+        if td < since_d:
             continue
         arts.append(
             Art(
                 aid,
                 src,
-                ts,
-                trade_date_of(ts, holidays),
+                avail_ts,
+                td,
                 ents,
                 sentiment_score(ag),
                 cid or f"solo:{aid}",
                 role or "canonical",
                 _evidence_novelty(ev),
                 entity_sentiments=entity_sentiment_map(l1),
+                event_kind=_extract_event_kind(ag),
+                ingest_ts=ingest_ts,
             )
         )
     return arts, totals
@@ -511,25 +673,37 @@ def _cascade_minutes(items: list[Art]) -> float | None:
     return _mean_or_none(spans)
 
 
-def build_signal_daily(arts: list[Art], totals: Counter, profile: list[dict] | None = None) -> list[dict]:
+def build_signal_daily(
+    arts: list[Art],
+    totals: Counter,
+    profile: list[dict] | None = None,
+    *,
+    exclude_pr_csr: bool = True,
+) -> list[dict]:
     """Tính chỉ số chú ý và sentiment cho từng cặp thực thể và phiên giao dịch (nhân quả PIT, gắn sắc thái thực thể).
 
     Args:
         arts: Các bài đã phân tích, gồm cả phần nền dùng tính z-score.
         totals: Tổng số bài đăng mỗi phiên giao dịch, dùng tính `coverage_pct`.
         profile: Hồ sơ nguồn tham chiếu tùy chọn; chuẩn hóa theo ngày `d` luôn tính nhân quả trên `[d-29, d]`.
+        exclude_pr_csr: Loại trừ bài PR/CSR (`PR_CSR`, `PR_BRANDING`) khỏi tín hiệu khi True.
 
     Returns:
         Danh sách dòng cho bảng `signal_daily`, trên mọi phiên có dữ liệu.
     """
-    if not arts:
+    active_arts = (
+        [a for a in arts if (a.event_kind or "").upper() not in PR_NOISE_EVENT_KINDS]
+        if exclude_pr_csr
+        else list(arts)
+    )
+    if not active_arts:
         return []
     fallback_base = _source_baseline(profile or [])
     holidays = load_hose_holidays()
     cell: dict[tuple[str, date], list[Art]] = defaultdict(list)
     day_articles: dict[date, set[str]] = defaultdict(set)
     analysed: Counter = Counter()
-    for a in arts:
+    for a in active_arts:
         day_articles[a.trade_date].add(a.id)
         analysed[a.trade_date] += 1
         for e in a.entities:
@@ -548,7 +722,7 @@ def build_signal_daily(arts: list[Art], totals: Counter, profile: list[dict] | N
     rows: dict[tuple[str, date], dict] = {}
     for (e, d), items in sorted(cell.items(), key=lambda kv: kv[0][1]):
         if d not in causal_base_cache:
-            prof_d = build_source_profile(arts, d)
+            prof_d = build_source_profile(active_arts, d)
             causal_base_cache[d] = _source_baseline(prof_d) if prof_d else fallback_base
         base = causal_base_cache[d]
 
@@ -605,9 +779,16 @@ PROFILE_COLS = ["source_domain", "window_end", "n", "pos_rate", "neg_rate", "lea
                 "original_rate"]
 
 
-def build_all(conn: sqlite3.Connection, today: date | None = None, days: int = 30,
-              write: bool = True) -> dict[str, list[dict]]:
-    """Dựng lại ba bảng tín hiệu trong cửa sổ `days` ngày và ghi vào DB.
+def build_all(
+    conn: sqlite3.Connection,
+    today: date | None = None,
+    days: int = 30,
+    write: bool = True,
+    *,
+    include_pit: bool = True,
+    exclude_pr_csr: bool = True,
+) -> dict[str, list[dict]]:
+    """Dựng lại các bảng tín hiệu và đặc trưng PIT trong cửa sổ `days` ngày rồi ghi vào DB.
 
     Xoá các dòng của cửa sổ rồi ghi lại, nên chạy lặp lại cho cùng kết quả.
 
@@ -616,18 +797,49 @@ def build_all(conn: sqlite3.Connection, today: date | None = None, days: int = 3
         today: Ngày kết thúc cửa sổ; mặc định là hôm nay theo giờ Việt Nam.
         days: Số ngày của cửa sổ cần dựng lại.
         write: False để chỉ tính, không ghi.
+        include_pit: Tính và lưu kèm bảng `pit_features` khi True.
+        exclude_pr_csr: Loại trừ bài PR/CSR khỏi tín hiệu và đặc trưng PIT khi True.
 
     Returns:
-        Từ điển các bảng `signal_daily`, `entity_links`, `source_profile` với danh sách dòng.
+        Từ điển các bảng `signal_daily`, `entity_links`, `source_profile` và `pit_features`.
     """
     today = today or datetime.now(VN_TZ).date()
     since = today - timedelta(days=days - 1)
-    arts, totals = load_data(conn, (since - timedelta(days=LOAD_MARGIN_DAYS)).isoformat())
-    profile = build_source_profile(arts, today)
-    links = build_entity_links(arts, today)
+    cutoff_dt = datetime(today.year, today.month, today.day, 23, 59, 59, tzinfo=VN_TZ)
+    arts, totals = load_data(
+        conn,
+        (since - timedelta(days=LOAD_MARGIN_DAYS)).isoformat(),
+        cutoff_dt=cutoff_dt,
+    )
+    capped_arts = [a for a in arts if a.ts <= cutoff_dt]
+    active_arts = (
+        [a for a in capped_arts if (a.event_kind or "").upper() not in PR_NOISE_EVENT_KINDS]
+        if exclude_pr_csr
+        else capped_arts
+    )
+    profile = build_source_profile(active_arts, today)
+    links = build_entity_links(active_arts, today)
     built_at = datetime.now(VN_TZ).isoformat(timespec="seconds")
-    daily = [{**r, "built_at": built_at} for r in build_signal_daily(arts, totals, profile)
-             if r["trade_date"] >= since.isoformat()]
+    daily = [
+        {**r, "built_at": built_at}
+        for r in build_signal_daily(active_arts, totals, profile, exclude_pr_csr=exclude_pr_csr)
+        if r["trade_date"] >= since.isoformat()
+    ]
+    pit_rows: list[dict] = []
+    if include_pit:
+        from src.analytics.pit_features import (
+            build_pit_feature_rows,
+            ensure_pit_schema,
+            persist_pit_features,
+        )
+
+        pit_rows = build_pit_feature_rows(
+            conn,
+            cutoff=cutoff_dt,
+            days=days,
+            exclude_pr_csr=exclude_pr_csr,
+            include_sessions=True,
+        )
     if write:
         conn.execute("DELETE FROM signal_daily WHERE trade_date >= ?", (since.isoformat(),))
         conn.execute("DELETE FROM entity_links WHERE window_end >= ?", (since.isoformat(),))
@@ -635,5 +847,19 @@ def build_all(conn: sqlite3.Connection, today: date | None = None, days: int = 3
         _insert(conn, "signal_daily", SIGNAL_COLS, daily)
         _insert(conn, "entity_links", LINK_COLS, links)
         _insert(conn, "source_profile", PROFILE_COLS, profile)
+        if include_pit:
+            ensure_pit_schema(conn)
+            persist_pit_features(
+                conn,
+                pit_rows,
+                since_day=since.isoformat(),
+                built_at=built_at,
+                commit=False,
+            )
         conn.commit()
-    return {"signal_daily": daily, "entity_links": links, "source_profile": profile}
+    return {
+        "signal_daily": daily,
+        "entity_links": links,
+        "source_profile": profile,
+        "pit_features": pit_rows,
+    }

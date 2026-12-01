@@ -9,6 +9,7 @@ from typing import Any
 
 from src.agent.entities import _fold, _locate_folded, load_registry
 from src.agent.l1_router import TYPE_GROUP, _CATEGORY_KEYS
+from src.db.store import ArticleStore
 
 VN_TZ = timezone(timedelta(hours=7))
 INHERITED = "inherited"
@@ -179,6 +180,8 @@ def apply_inheritance(
         sha = conn.execute(
             "SELECT content_sha256 FROM article_versions WHERE url_title_hash = ? "
             "ORDER BY captured_at DESC, id DESC LIMIT 1", (article_id,)).fetchone()
+        raw_sha = sha[0] if sha and sha[0] else ""
+        ag_json = json.dumps(ag_doc, ensure_ascii=False)
         conn.execute(
             "INSERT OR REPLACE INTO l1_outputs (article_id, output_json, recognized, agent_provider, "
             "model_used, confidence, dod_pass, dod_reasons, created_at, l1_source) "
@@ -189,8 +192,22 @@ def apply_inheritance(
             "INSERT OR REPLACE INTO agent_outputs (article_id, raw_sha256, work_item_id, output_json, "
             "agent_provider, model_used, confidence, dod_pass, dod_reasons, created_at) "
             "VALUES (?, ?, NULL, ?, ?, ?, ?, 1, ?, ?)",
-            (article_id, (sha[0] if sha and sha[0] else ""), json.dumps(ag_doc, ensure_ascii=False),
+            (article_id, raw_sha, ag_json,
              INHERITED, ag[1], ag[2], f"inherited_from={src}", now_iso))
+        ArticleStore.emit_delivery_event_on_conn(
+            conn,
+            {
+                "article_id": article_id,
+                "raw_sha256": raw_sha,
+                "output_json": ag_json,
+                "agent_provider": INHERITED,
+                "model_used": ag[1],
+                "confidence": ag[2],
+                "dod_pass": 1,
+                "created_at": now_iso,
+            },
+            event_type="gold_inherited",
+        )
         stats["inherited"] += 1
     conn.commit()
     return stats

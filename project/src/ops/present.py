@@ -50,6 +50,7 @@ PROPOSAL_STATUS = {"open": "Đang mở", "story_opened": "Đã mở story", "def
 AGENT_STATUS = {"active": "Hoạt động", "draft": "Draft", "retired": "Đã gỡ"}
 
 TRIGGER = {"T1": "Đủ khối lượng", "T2": "Bài chờ lâu", "T3": "Khung giờ chốt",
+           "priority_request": "Yêu cầu ưu tiên",
            "manual": "Người chạy", "retry": "Chạy lại", "backlog": "Chạy tay: bài tồn",
            "adhoc": "Chạy tay", "bench": "Chạy tay: thử nghiệm"}
 

@@ -50,6 +50,8 @@ def test_gate_and_routing(tmp_path):
         "Date", "Matched Entities", "Intent — LLM", "Intent — Code", "Intent Source",
         "Title", "Sentiment", "Time Sensitivity", "Gold Status", "Source",
         "Summary", "Key Points", "Market Implication", "URL", "Article ID",
+        "Event Kind", "Horizon", "Catalyst Score", "Entity Sentiment",
+        "Quant Facts", "Story Sources",
     ]
 
     rows = k.read_delivery(out_file)

@@ -81,8 +81,22 @@ stages:
     agent: signal-builder
     class: operator
     needs: [article_expand]
-    produces: "signal_daily + entity_links + source_profile"
+    produces: "signal_daily + entity_links + source_profile + pit_features"
     cli: '& "C:\venvs\news-scape\Scripts\python.exe" scripts/signal_build.py --days 30'
+
+  - id: lakehouse_publish
+    agent: lakehouse-publisher
+    class: operator
+    needs: [article_expand, signal_build]
+    produces: "parquet/articles + parquet/pit_features + parquet/signal_daily + _manifest/latest.json"
+    cli: '& "C:\venvs\news-scape\Scripts\python.exe" scripts/lakehouse_publish.py --days 14 --verify'
+
+  - id: catalyst_alert
+    agent: catalyst-alerter
+    class: operator
+    needs: [article_expand]
+    produces: "data/notifications/catalyst_alerts-*.jsonl + ops_alerts"
+    cli: 'WaveSteps._deliver() / OpsDaemon.catalyst_alert_tick()'
 
   - id: gold_qa
     agent: adversarial-dod-verifier
@@ -104,6 +118,8 @@ stages:
     class: cognitive
     needs: [deliver]
     optional: true
+    produces: "users/output/<user>/brief-<date>.md"
+    cli: '& "C:\venvs\news-scape\Scripts\python.exe" scripts/build_daily_brief.py --date <YYYY-MM-DD|today> --mode auto'
     gate: dod-gatekeeper#brief
     intent: "Tổng hợp cuối ngày theo watchlist từng user."
 

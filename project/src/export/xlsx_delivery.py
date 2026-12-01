@@ -7,6 +7,7 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 
+from src.agent.article_contract import PR_NOISE_EVENT_KINDS, safe_catalyst_score
 from src.core.staging import safe_atomic_write
 from src.export.radar_sheet import add_radar_sheet
 
@@ -34,6 +35,27 @@ DELIVERY_FIELDS: list[tuple[str, str, int, bool]] = [
     ("implication",      "Market Implication", 46, True),
     ("url",              "URL",                38, False),
     ("article_id",       "Article ID",         20, False),
+    ("event_kind",       "Event Kind",         14, False),
+    ("horizon",          "Horizon",            10, False),
+    ("catalyst_score",   "Catalyst Score",     14, False),
+    ("ent_sentiment",    "Entity Sentiment",   20, False),
+    ("quant_facts",      "Quant Facts",        44, True),
+    ("story_n_sources",  "Story Sources",      13, False),
+]
+
+CATALYST_SHEET_NAME = "Catalyst & Quant Facts"
+CATALYST_FIELDS: list[tuple[str, str, int, bool]] = [
+    ("date",             "Date",             16, False),
+    ("matched_entities", "Matched Entities", 20, False),
+    ("event_kind",       "Event Kind",       14, False),
+    ("horizon",          "Horizon",          10, False),
+    ("catalyst_score",   "Catalyst Score",   14, False),
+    ("ent_sentiment",    "Entity Sentiment", 20, False),
+    ("quant_facts",      "Quant Facts",      52, True),
+    ("story_n_sources",  "Story Sources",    13, False),
+    ("title",            "Title",            48, True),
+    ("implication",      "Implication",      48, True),
+    ("article_id",       "Article ID",       20, False),
 ]
 
 # Enum → English label. Raw / unexpected values are preserved as-is.
@@ -137,6 +159,18 @@ def build_workbook(rows: list[dict]) -> Workbook:
                 _set_text(cell, en_label(key, raw), align=align)
                 continue
 
+            if key == "catalyst_score" and isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                cell.value = round(float(raw), 3)
+                cell.number_format = "0.000"
+                cell.alignment = align
+                continue
+
+            if key == "story_n_sources" and isinstance(raw, int) and not isinstance(raw, bool):
+                cell.value = int(raw)
+                cell.number_format = "0"
+                cell.alignment = align
+                continue
+
             _set_text(cell, "" if raw is None else str(raw), align=align)
             # Link bấm được nhưng KHÔNG dùng style Hyperlink (giữ đơn sắc).
             if key == "url" and str(raw or "").startswith(("http://", "https://")):
@@ -145,6 +179,71 @@ def build_workbook(rows: list[dict]) -> Workbook:
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{ws.cell(row=1, column=len(DELIVERY_FIELDS)).column_letter}{max(ws.max_row, 1)}"
     return wb
+
+
+def _has_catalyst_or_quant_rows(rows: list[dict]) -> bool:
+    """Kiểm tra tập dòng có chứa dữ liệu định lượng hoặc sự kiện chất xúc tác nổi bật hay không."""
+    for row in rows:
+        ek = str(row.get("event_kind") or "").strip().upper()
+        if ek in PR_NOISE_EVENT_KINDS:
+            continue
+        if str(row.get("quant_facts") or "").strip():
+            return True
+        cat = safe_catalyst_score(row.get("catalyst_score"))
+        if ek and cat is not None and cat >= 0.5:
+            return True
+    return False
+
+
+def add_catalyst_summary_sheet(wb: Workbook, rows: list[dict]) -> None:
+    """Thêm sheet tổng hợp chất xúc tác và số liệu định lượng vào workbook.
+
+    Args:
+        wb: Workbook giao hàng đã tạo sheet chính.
+        rows: Danh sách dòng dữ liệu đầu ra của người dùng.
+    """
+    selected = []
+    for r in rows:
+        ek = str(r.get("event_kind") or "").strip().upper()
+        if ek in PR_NOISE_EVENT_KINDS:
+            continue
+        cat = safe_catalyst_score(r.get("catalyst_score"))
+        if str(r.get("quant_facts") or "").strip() or (ek != "" and cat is not None and cat >= 0.5):
+            selected.append(r)
+    if not selected:
+        return
+    selected.sort(
+        key=lambda r: (
+            -(safe_catalyst_score(r.get("catalyst_score")) if safe_catalyst_score(r.get("catalyst_score")) is not None else -1.0),
+            str(r.get("date") or ""),
+        )
+    )
+    ws = wb.create_sheet(CATALYST_SHEET_NAME)
+    for col, (_key, label, width, _wrap) in enumerate(CATALYST_FIELDS, start=1):
+        cell = ws.cell(row=1, column=col)
+        _set_text(cell, label, align=_HEADER_ALIGN)
+        cell.font = _HEADER_FONT
+        cell.border = _HEADER_BORDER
+        ws.column_dimensions[cell.column_letter].width = width
+
+    for r_i, row in enumerate(selected, start=2):
+        for col, (key, _label, _width, wrap) in enumerate(CATALYST_FIELDS, start=1):
+            cell = ws.cell(row=r_i, column=col)
+            align = _WRAP_ALIGN if wrap else _PLAIN_ALIGN
+            raw = row.get(key, "")
+            if key == "catalyst_score" and isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                cell.value = round(float(raw), 3)
+                cell.number_format = "0.000"
+                cell.alignment = align
+            elif key == "story_n_sources" and isinstance(raw, int) and not isinstance(raw, bool):
+                cell.value = int(raw)
+                cell.number_format = "0"
+                cell.alignment = align
+            else:
+                _set_text(cell, "" if raw is None else str(raw), align=align)
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{ws.cell(row=1, column=len(CATALYST_FIELDS)).column_letter}{max(ws.max_row, 1)}"
 
 
 def write_delivery_xlsx(path: str | Path, rows: list[dict],
@@ -162,4 +261,6 @@ def write_delivery_xlsx(path: str | Path, rows: list[dict],
     wb = build_workbook(rows)
     if radar_rows:
         add_radar_sheet(wb, radar_rows)
+    if _has_catalyst_or_quant_rows(rows):
+        add_catalyst_summary_sheet(wb, rows)
     return safe_atomic_write(Path(path), wb.save, binary=True, fallback_on_lock=True)

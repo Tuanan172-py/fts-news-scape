@@ -61,6 +61,11 @@ class RssCaptureScraper(CaptureMixin, RSSScraper):
         # inline = content:encoded (nếu feed có). Pop để không ghi vào metadata_json.
         inline = article.metadata.pop("_inline_html", "")
 
+        if not self.extract_full:
+            article.content_text = extract_text(inline) if inline else article.summary
+            article.content_text = article.content_text or article.summary
+            return
+
         if self._details_fetched >= self.max_details:
             article.content_text = extract_text(inline) if inline else article.summary
             article.content_text = article.content_text or article.summary

@@ -10,8 +10,9 @@ api:
   params:
     Newstype: 0
     PageIndex: 1
-    PageSize: 20      # steady-state: cycle 15 phút, dedup skip bài cũ
+    PageSize: 10      # steady-state: cycle 15 phút, dedup skip bài cũ
     Type: 1
+  symbols_per_cycle: 15
   headers:
     Referer: "https://cafef.vn/"
 # RSS per-category — bổ sung tin KHÔNG gắn mã CK (API symbol-driven bỏ lỡ vĩ mô/BĐS/quốc tế).
