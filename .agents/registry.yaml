@@ -430,7 +430,7 @@ agents:
   - id: ops-sentinel
     class: cognitive
     status: draft
-    model: gemini-3.8-flash-low      # qua runner agy (ADR 0011 cho phép model này cho agy); ADR 0012
+    model: gemini-4-hydrogen-low     # qua runner agy (ADR 0011 cho phép model này cho agy); ADR 0012
     skill: .agents/skills/ops-sentinel/SKILL.md
     stage_role: ops-loop
     io_boundary:

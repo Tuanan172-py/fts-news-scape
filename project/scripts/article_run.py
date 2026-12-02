@@ -689,9 +689,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         runner = OpenRouterRunner()
         title = "OPENROUTER RUNNER (stealth/space-bunny-alpha)"
     elif runner_type == "agy":
-        from src.agent.agy_runner import AgyRunner
+        from src.agent.agy_runner import AgyRunner, DEFAULT_MODEL
         runner = AgyRunner()
-        title = "AGY RUNNER (gemini-3.8-flash-low)"
+        title = f"AGY RUNNER ({DEFAULT_MODEL})"
     elif runner_type == "opencode":
         from src.agent.opencode_runner import OpencodeRunner
         runner = OpencodeRunner()
@@ -1087,7 +1087,7 @@ def main(argv=None) -> int:
     ap.add_argument("--min-coverage", type=float, default=MIN_COVERAGE,
                     help="Tỷ lệ bài tối thiểu của đợt phải vào DB ở mỗi lớp")
     ap.add_argument("--runner", choices=["dsh", "agy", "openrouter", "opencode"], default="dsh",
-                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 3.8 Flash Low), "
+                    help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 4 Hydrogen Low), "
                          "'openrouter' (stealth/space-bunny-alpha), hoặc 'opencode' (opencode/deepseek-v4.1-flash-free)")
     ap.add_argument("--exclude-file",
                     help="Tệp định danh bài không được đóng gói (ops_daemon giữ chỗ)")

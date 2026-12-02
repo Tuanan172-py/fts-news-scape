@@ -31,7 +31,7 @@ force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
-DEFAULT_MODEL = "gemini-3.8-flash-low"
+DEFAULT_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_TIMEOUT_SECONDS = 600
 
 _RESET_RE = re.compile(

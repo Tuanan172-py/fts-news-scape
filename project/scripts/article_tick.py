@@ -272,7 +272,7 @@ def load_standing_order() -> dict[str, Any]:
         # Default to level L1 when the file is not configured.
         return {
             "level": "L1",
-            "model": "gemini-3.8-flash-low",
+            "model": "gemini-4-hydrogen-low",
             "valid_until": "2099-12-31",
             "max_limit": 100,
         }
@@ -290,7 +290,7 @@ def load_standing_order() -> dict[str, Any]:
         return data
     except Exception as exc:
         print(f"⚠️ Lỗi đọc standing order: {exc}. Dùng mức L1 mặc định.")
-        return {"level": "L1", "model": "gemini-3.8-flash-low"}
+        return {"level": "L1", "model": "gemini-4-hydrogen-low"}
 
 
 def run_tick(args: argparse.Namespace) -> int:

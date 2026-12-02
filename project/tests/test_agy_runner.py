@@ -103,7 +103,7 @@ def test_agy_runner_run_batch_ok(tmp_path):
 
     # Giả lập phản hồi NDJSON chuẩn của agy
     mock_events = [
-        {"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {
             "type": "result",
             "data": {
@@ -128,9 +128,11 @@ def test_agy_runner_run_batch_ok(tmp_path):
     def mock_sp(cmd, stdin_data, env, cwd):
         assert "article-processor" in cmd
         assert "--disable-slash-commands" in cmd
+        assert "gemini-4-hydrogen-low" in cmd
         return MockProcessResult(stdout=stdout_text, stderr="", returncode=0)
 
     runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
+    assert runner.model == "gemini-4-hydrogen-low"
     res = runner.run_batch(batch_id, task_path, out_dir, core_text="CORE", mock_subprocess=mock_sp)
 
     assert res.ok is True
@@ -160,7 +162,7 @@ def test_agy_runner_ban_ghi_sai_hop_dong_thanh_partial(tmp_path):
     bad = [{"i": 0, "e": [], "s": "Tóm tắt có dấu.", "k": ["một", "hai"],
             "im": "Dòng tiền lan tỏa báo hiệu xu hướng tích cực cho thị trường.",
             "sn": "positive", "ts": "today", "c": [0, 1]}]
-    events = [{"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+    events = [{"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
               {"type": "result", "data": {"response": json.dumps(bad), "usage": {}}}]
     out = "\n".join(json.dumps(e) for e in events) + "\n"
 
@@ -212,7 +214,7 @@ def test_agy_runner_run_batch_violation_tool(tmp_path):
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Test", "p": ["p0"]}]}), encoding="utf-8")
 
     mock_events = [
-        {"type": "init", "data": {"model": "gemini-3.8-flash-low"}},
+        {"type": "init", "data": {"model": "gemini-4-hydrogen-low"}},
         {"type": "step_update", "step": {"type": "tool", "tool_name": "run_command"}},
         {"type": "result", "data": {"response": "[]", "usage": {}}},
     ]
@@ -240,7 +242,7 @@ def test_agy_runner_soft_fail_luu_phan_hoi_tho(tmp_path, monkeypatch):
     task_path = task_dir / f"{batch_id}.task.json"
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Tiêu đề", "p": ["Đoạn văn một."]}]}),
                          encoding="utf-8")
-    events = [{"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+    events = [{"type": "init", "data": {"model": "gemini-4-hydrogen-low", "tools": []}},
               {"type": "result", "data": {"response": "Xin lỗi, tôi sk-abcdefghijklmnop1234 không làm được.",
                                           "usage": {}}}]
     out = "\n".join(json.dumps(e) for e in events) + "\n"
@@ -268,7 +270,7 @@ def test_agy_runner_empty_stream_json_result_is_soft_fail_without_output_file(tm
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Tiêu đề", "p": ["Đoạn một.", "Đoạn hai."]}]}),
                          encoding="utf-8")
     events = [
-        {"event": "init", "init": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {"event": "result", "result": {"status": "SUCCESS", "response": "", "usage": {"total_tokens": 0}}},
     ]
     out = "\n".join(json.dumps(e) for e in events) + "\n"
@@ -297,7 +299,7 @@ def test_agy_runner_stream_json_exit0_429_is_quota_without_output_file(tmp_path,
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Tiêu đề", "p": ["Đoạn một.", "Đoạn hai."]}]}),
                          encoding="utf-8")
     events = [
-        {"event": "init", "init": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {
             "event": "result",
             "result": {
@@ -331,7 +333,7 @@ def test_agy_runner_non_article_json_without_i_is_soft_fail(tmp_path, monkeypatc
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "Tiêu đề", "p": ["Đoạn một.", "Đoạn hai."]}]}),
                          encoding="utf-8")
     events = [
-        {"event": "init", "init": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {"event": "result", "result": {"status": "SUCCESS", "response": '{"event":"init","status":"ok"}'}},
     ]
     out = "\n".join(json.dumps(e) for e in events) + "\n"
@@ -386,7 +388,7 @@ def test_agy_runner_stream_json_exit0_spending_limit_preserved(tmp_path, monkeyp
     task_path = task_dir / f"{batch_id}.task.json"
     task_path.write_text(json.dumps({"a": [{"i": 0, "t": "T", "p": ["p0", "p1"]}]}), encoding="utf-8")
     events = [
-        {"event": "init", "init": {"model": "gemini-3.8-flash-low", "tools": []}},
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-low", "tools": []}},
         {
             "event": "result",
             "result": {
@@ -420,7 +422,7 @@ def test_agy_runner_sandbox_cleanup_policy(tmp_path):
 
     # VIOLATION keeps profile_dir for forensics, removes work_dir.
     viol_events = [
-        {"type": "init", "data": {"model": "gemini-3.8-flash-low"}},
+        {"type": "init", "data": {"model": "gemini-4-hydrogen-low"}},
         {"type": "step_update", "step": {"type": "tool", "tool_name": "run_command"}},
         {"type": "result", "data": {"response": "[]", "usage": {}}},
     ]
