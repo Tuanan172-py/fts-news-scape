@@ -80,25 +80,67 @@ def run(cmd: list[str], *, cwd: Path = PROJECT_ROOT, check: bool = True) -> int:
     return res.returncode
 
 
-def check_prefix() -> bool:
-    """Check both sides of the prefix before opening a wave.
+def catalog_side_v3() -> tuple[bool, str]:
+    """Check that the article-compact-v3 prefix file still matches the entity catalog.
 
-    Side one: the prefix file on disk still matches the entity catalog. A mismatch
-    makes the model lookup table wrong.
-
-    Side two: `persona` in the preset still matches that file. A mismatch misses the
-    provider-side cache, because the prefix is no longer byte-identical across
-    batches; this is the only side that fails without leaving any trace besides the
-    invoice.
+    The generator has no catalog-only check mode, so its `build` runs in process with the
+    variants recorded in the v3 meta file. The v3 file has no preset side: the DSH
+    preset persona mirrors the v2 file only.
 
     Returns:
-        True when both sides match, otherwise False.
+        Pair of the match result and a line for the operator.
     """
+    import importlib.util
+
+    from src.agent.prefix import digest, prefix_path, read_meta
+
+    path = prefix_path("v3")
+    if not path.exists():
+        return False, f"chưa sinh {path.name} (chạy build_article_prefix.py --impacts)"
+    spec = importlib.util.spec_from_file_location("build_article_prefix",
+                                                  SCRIPTS / "build_article_prefix.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    variants = read_meta("v3").get("variants") or {}
+    fresh = digest(gen.build(gen.load_catalog(), with_tickers=bool(variants.get("tickers")),
+                             impacts=True))
+    current = digest(path.read_text(encoding="utf-8"))
+    if fresh != current:
+        return False, f"{path.name} lệch catalog. trên đĩa={current} · sinh mới={fresh}"
+    return True, f"{path.name} khớp catalog. hash={current}"
+
+
+def check_prefix() -> bool:
+    """Check the prefix files before opening a wave.
+
+    Side one: each prefix file (v2 and v3) still matches the entity catalog. A mismatch
+    makes the model lookup table wrong.
+
+    Side two, v2 only: `persona` in the preset still matches the v2 file. A mismatch
+    misses the provider-side cache, because the prefix is no longer byte-identical
+    across batches; this is the only side that fails without leaving any trace besides
+    the invoice.
+
+    The v3 catalog side blocks the wave only when `article.contract` is `v3`; with v2
+    active a stale v3 file is reported and does not stop the v2 lane.
+
+    Returns:
+        True when every blocking side matches, otherwise False.
+    """
+    from src.agent.prefix import active_contract
+
     res = subprocess.run([PYTHON, str(SCRIPTS / "build_article_prefix.py"), "--check"],
                          cwd=str(PROJECT_ROOT), capture_output=True, text=True,
                          encoding="utf-8", errors="replace")
     print((res.stdout or "").strip() or (res.stderr or "").strip())
-    return res.returncode == 0
+    ok = res.returncode == 0
+    v3_ok, detail = catalog_side_v3()
+    if active_contract() == "v3":
+        print(f"{'✅' if v3_ok else '❌'} Prefix v3: {detail}")
+        return ok and v3_ok
+    if not v3_ok:
+        print(f"⚠️ Prefix v3 (không chặn, article.contract=v2): {detail}")
+    return ok
 
 
 def warm_packet() -> str:
@@ -274,7 +316,7 @@ def missing_indices(batch_id: str) -> tuple[list[str], dict, dict]:
     Returns:
         Triple of the missing indices, the packet content, and the mapping table.
     """
-    from src.agent.article_contract import parse_and_validate
+    from src.agent.article_contract import impacts_from_meta, parse_and_validate, read_batch_meta
 
     packet_path = TASK_DIR / f"{batch_id}.task.json"
     map_path = TASK_DIR / f"{batch_id}.map.json"
@@ -285,7 +327,8 @@ def missing_indices(batch_id: str) -> tuple[list[str], dict, dict]:
     mapping = json.loads(map_path.read_text(encoding="utf-8"))
     if not out_path.exists():
         return list(mapping.get("index", {}).keys()), packet, mapping
-    parsed = parse_and_validate(out_path.read_text(encoding="utf-8"), packet)
+    impacts = impacts_from_meta(read_batch_meta(OUT_DIR / f"{batch_id}.meta.json"))
+    parsed = parse_and_validate(out_path.read_text(encoding="utf-8"), packet, impacts)
     have = {str(i) for i in parsed.records}
     return [i for i in mapping.get("index", {}) if i not in have], packet, mapping
 
@@ -303,7 +346,7 @@ def wave_received_ids(wave: str) -> set[str]:
     Returns:
         Set of article IDs that have a record in the model output.
     """
-    from src.agent.article_contract import parse_and_validate
+    from src.agent.article_contract import impacts_from_meta, parse_and_validate, read_batch_meta
 
     got: set[str] = set()
     for p in glob.glob(str(TASK_DIR / f"article_{wave}_*.map.json")):
@@ -316,7 +359,8 @@ def wave_received_ids(wave: str) -> set[str]:
         if not packet_path.exists():
             continue
         packet = json.loads(packet_path.read_text(encoding="utf-8"))
-        parsed = parse_and_validate(out_path.read_text(encoding="utf-8"), packet)
+        impacts = impacts_from_meta(read_batch_meta(OUT_DIR / f"{batch_id}.meta.json"))
+        parsed = parse_and_validate(out_path.read_text(encoding="utf-8"), packet, impacts)
         got |= {index[str(i)] for i in parsed.records if str(i) in index}
     return got
 

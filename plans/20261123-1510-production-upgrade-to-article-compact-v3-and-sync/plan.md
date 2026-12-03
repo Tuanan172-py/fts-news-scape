@@ -290,6 +290,9 @@ Evidence: commits `803a861`, `07a592f`, `4c314a1`, `e3c63db`, `5cd299a`, `61c223
 - R2 review (`gemini-4-hydrogen-high`): PASS on round 1; 1 minor finding (flag reader) fixed in `e3c63db`.
 - Flag-off replay (`replay_p5.json`): 2,343 rows byte-identical to pre-P5 output, except the four trailing columns (`x`, `contract_version`, `rubric_version`, `prompt_hash`).
 - Tests: 92 passed on v3 test files; full suite 1,250 passed and 21 skipped (`production_host`) on `c99f755`.
+- Persistence: `x` and the stamps ride in `agent_outputs.output_json`, an existing JSON column. No ops DB schema change.
+- **DB schema change:** the research master `articles` table gains a nullable `analysis_meta_json` column through `master._migrate_schema`. It applies at M3.
+- `check_prefix` blocks on a stale v3 file only when the flag is `v3`.
 
 ## P6 — ADR-0027 live (operator-run)
 

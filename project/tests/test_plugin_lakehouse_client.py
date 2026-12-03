@@ -6,6 +6,7 @@ import json
 from datetime import date
 from pathlib import Path
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -356,6 +357,82 @@ def test_cli_lens_commands(rich_lakehouse: Path, capsys):
                  ["lookup", "--text", "thep"]):
         assert main(["--root", str(rich_lakehouse), *argv]) == 0
         json.loads(capsys.readouterr().out)
+
+
+def test_injected_table_survives_a_corrupt_partition(mock_lakehouse: Path):
+    """A truncated partition breaks the glob read; a table read per partition by the caller does not (#382)."""
+    good = pq.read_table(mock_lakehouse / "parquet/articles/year=2026/month=10/part-20261019.parquet")
+    bad = mock_lakehouse / "parquet/articles/year=2026/month=10/part-20261020.parquet"
+    bad.write_bytes(b"PAR1 truncated")
+    with pytest.raises(duckdb.Error):
+        NewsLakehouseClient(root=mock_lakehouse).query_ticker(symbol="HPG")
+    client = NewsLakehouseClient(table=good)
+    assert client.root is None and client.status()["status"] == "error"
+    assert [r["title"] for r in client.query_ticker(symbol="HPG")] == ["Hòa Phát đạt lợi nhuận tích cực trong quý 3"]
+
+
+def test_injected_table_supports_cutoff():
+    """`table` parameter respects point-in-time `cutoff` filtering on available_at."""
+    rows = [
+        _art("a1", "2026-10-06T08:00:00+07:00", "Tin sớm", []),
+        _art("a2", "2026-10-06T10:00:00+07:00", "Tin muộn", []),
+    ]
+    schema = pa.schema([
+        ("article_id", pa.string()), ("url", pa.string()), ("title", pa.string()),
+        ("source_domain", pa.string()), ("published_at", pa.string()), ("summary", pa.string()),
+        ("key_points", pa.list_(pa.string())), ("implication", pa.string()),
+        ("sentiment", pa.string()), ("time_sensitivity", pa.string()),
+        ("entities", pa.list_(pa.string())), ("symbols", pa.list_(pa.string())),
+        ("intent_source", pa.string()),
+    ])
+    tbl = pa.Table.from_pylist(rows, schema=schema)
+    client = NewsLakehouseClient(table=tbl, cutoff="2026-10-06T09:00:00")
+    articles = client.query_custom_sql("SELECT article_id FROM articles ORDER BY article_id")
+    assert [r["article_id"] for r in articles] == ["a1"]
+
+
+def test_injected_table_supports_intraday_delta(tmp_path: Path):
+    """`table` parameter merges with local intraday delta from news_research_master.db."""
+    from src.research_db import master
+
+    rows = [_art("a1", "2026-10-06T08:00:00+07:00", "Tin Parquet", [])]
+    schema = pa.schema([
+        ("article_id", pa.string()), ("url", pa.string()), ("title", pa.string()),
+        ("source_domain", pa.string()), ("published_at", pa.string()), ("summary", pa.string()),
+        ("key_points", pa.list_(pa.string())), ("implication", pa.string()),
+        ("sentiment", pa.string()), ("time_sensitivity", pa.string()),
+        ("entities", pa.list_(pa.string())), ("symbols", pa.list_(pa.string())),
+        ("intent_source", pa.string()),
+    ])
+    tbl = pa.Table.from_pylist(rows, schema=schema)
+
+    master_db = tmp_path / "news_research_master.db"
+    m_conn = master.open_master(master_db)
+    m_conn.execute(
+        """
+        INSERT INTO articles (
+            article_id, url, title, source_domain, published_at, fetched_at, published_date,
+            summary, key_points_json, implication, sentiment, time_sensitivity, citations_json,
+            symbols, categories, raw_sha256, analysis_provider, analysis_model, analysis_at,
+            entity_at, entity_source, inherited_from, src_agent_output_id, src_l1_output_id,
+            gate_version, synced_at
+        ) VALUES (
+            'delta_1', 'https://x/delta', 'Tin Intraday', 'x.vn',
+            '2026-10-07T08:00:00+07:00', '2026-10-07T08:01:00+07:00', '2026-10-07',
+            'Tóm tắt delta', '["Ý chính"]', 'Hàm ý delta', 'positive', 'urgent',
+            '["Trích dẫn"]', 'VCB', '', 'sha_delta', 'agy', 'm',
+            '2026-10-07T08:05:00+07:00', '2026-10-07T08:05:00+07:00', 'agent', NULL, 1, 1,
+            'research-gate/1', '2026-10-07T08:06:00+07:00'
+        )
+        """
+    )
+    m_conn.commit()
+    m_conn.close()
+
+    client = NewsLakehouseClient(table=tbl, master_db=master_db)
+    assert client.intraday_delta_rows == 1
+    ids = {r["article_id"] for r in client.query_custom_sql("SELECT article_id FROM articles")}
+    assert ids == {"a1", "delta_1"}
 
 
 def _write_lake(tmp_path: Path, rows: list[dict], day: str, manifest: dict | None = None) -> Path:

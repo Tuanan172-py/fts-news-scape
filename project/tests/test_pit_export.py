@@ -11,7 +11,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from src.lakehouse.consolidator import consolidate_dropzone
-from src.lakehouse.ingest import LAKEHOUSE_ARTICLE_SCHEMA, PIT_COLUMNS, published_precision
+from src.lakehouse.ingest import (LAKEHOUSE_ARTICLE_SCHEMA, PIT_COLUMNS, PROVENANCE_COLUMNS,
+                                  published_precision)
 from src.lakehouse.storage import LocalOneDriveStorageAdapter
 from src.research_db import production
 from tests.test_research_production import DAY, _publish, env  # noqa: F401  (fixture)
@@ -26,9 +27,10 @@ def test_published_precision(raw, want):
     assert published_precision(raw) == want
 
 
-def test_schema_appends_pit_columns_at_the_end():
+def test_schema_appends_pit_columns_before_the_provenance_columns():
     names = [f.name for f in LAKEHOUSE_ARTICLE_SCHEMA]
-    assert tuple(names[-len(PIT_COLUMNS):]) == PIT_COLUMNS
+    tail = PIT_COLUMNS + PROVENANCE_COLUMNS
+    assert tuple(names[-len(tail):]) == tail
     assert names[:2] == ["article_id", "url"]
 
 
@@ -79,7 +81,7 @@ def test_manifest_reports_schema_and_freshness(env):
     _publish(env)
     man = json.loads((env["target"] / production.MANIFEST).read_text(encoding="utf-8"))
     assert man["obt_schema"] == production.OBT_SCHEMA
-    assert man["columns"][-1] == "story_n_sources"
+    assert man["columns"][-1] == "prompt_hash"
     fr = man["freshness"]
     assert fr["newest_first_seen_at"] == "2026-11-09T09:00:00+07:00"
     assert fr["date_only_share"] == 0.0

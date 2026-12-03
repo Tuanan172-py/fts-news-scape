@@ -24,7 +24,9 @@ from src.agent.article_contract import (               # noqa: E402,F401
     MIN_CITATION_CHARS,
     SENTIMENT_MAP,
     TIME_MAP,
+    impacts_from_meta,
     parse_and_validate,
+    read_batch_meta,
     salvage_records,
     unwrap_tool_envelope,
 )
@@ -44,6 +46,21 @@ CATEGORY_KEYS = ("ticker_company", "etf_fund", "index", "exchange",
                  "industry_sector", "macro_geo", "asset_class", "institution")
 
 UNKNOWN_PROVENANCE = "unknown"
+
+# Batch-meta stamps copied onto every content record of the batch (ADR-0028 D4).
+STAMP_KEYS = ("contract_version", "rubric_version", "prompt_hash")
+
+
+def batch_stamps(meta: dict) -> dict[str, str]:
+    """Pick the contract, rubric and prompt stamps recorded in a batch meta.
+
+    Args:
+        meta: Batch meta dict, possibly empty.
+
+    Returns:
+        The stamps that have a value; a missing stamp is left out, never guessed.
+    """
+    return {k: str(meta[k]) for k in STAMP_KEYS if meta.get(k)}
 
 
 def now_vn_iso() -> str:
@@ -413,7 +430,10 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
     Returns:
         Statistics dict describing the batch processing result.
     """
-    parsed = parse_and_validate(out_text, packet)
+    meta_path = IN_DIR / f"{batch_id}.meta.json"
+    meta_data = read_batch_meta(meta_path) if meta_path.exists() else {}
+    parsed = parse_and_validate(out_text, packet, impacts_from_meta(meta_data))
+    stamps = batch_stamps(meta_data)
     broken = parsed.counters.get("broken", 0)
     by_index = {str(i): r for i, r in parsed.records.items()}
     index_map = mapping.get("index") or {}
@@ -430,15 +450,8 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
     missing: list[str] = []
     gold_skipped: list[tuple[str, str]] = []
 
-    meta_path = IN_DIR / f"{batch_id}.meta.json"
-    batch_provider = batch_model = ""
-    if meta_path.exists():
-        try:
-            meta_data = json.loads(meta_path.read_text(encoding="utf-8"))
-            batch_provider = meta_data.get("agent_provider") or ""
-            batch_model = meta_data.get("model_used") or ""
-        except (OSError, ValueError):
-            pass
+    batch_provider = meta_data.get("agent_provider") or ""
+    batch_model = meta_data.get("model_used") or ""
     if not (batch_provider and batch_model) and default_provenance:
         batch_provider, batch_model = default_provenance
     if not (batch_provider and batch_model):
@@ -482,6 +495,9 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
 
         gold, reason = build_gold_output(article_id, rec, paragraphs)
         if gold:
+            if "x" in rec:
+                gold["x"] = rec["x"]
+            gold.update(stamps)
             gold_rows.append(gold)
         else:
             gold_skipped.append((idx, reason))

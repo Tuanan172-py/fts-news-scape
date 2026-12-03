@@ -1,0 +1,14 @@
+{
+  "hash": "6df41447b856aa83",
+  "chars": 26808,
+  "approx_tokens": 8936,
+  "entities_total": 1262,
+  "closed_group_lines": 130,
+  "fund_lines": 39,
+  "ticker_lines": 0,
+  "variants": {
+    "tickers": false,
+    "impacts": true
+  },
+  "source": "entities/entities.json"
+}
