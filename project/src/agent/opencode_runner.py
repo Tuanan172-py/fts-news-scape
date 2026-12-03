@@ -20,7 +20,7 @@ from src.agent.article_contract import (
     result_meta,
     validate_response,
 )
-from src.agent.prefix import prefix_path
+from src.agent.prefix import CONTRACT_VERSIONS, active_contract, prefix_path
 from src.core import paths
 from src.core.staging import safe_atomic_write, safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -105,6 +105,7 @@ class OpencodeRunner:
         timeout_seconds: Maximum time for one call.
         core_text: Canonical system prefix text.
         opencode_bin: Path of the OpenCode binary.
+        contract: Resolved contract variant (`v2` or `v3`) pinned for this runner.
     """
 
     def __init__(
@@ -114,20 +115,23 @@ class OpencodeRunner:
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         core_text: str | None = None,
         opencode_bin: str | None = None,
+        contract: str | None = None,
     ):
         """Initialize the OpencodeRunner with a model and the system prefix.
 
         Args:
             model: Primary model name to use.
             timeout_seconds: Maximum time to wait for the response of each batch.
-            core_text: Full system prefix text; None loads the prefix of the active contract.
+            core_text: Full system prefix text; None loads the prefix of the resolved contract.
             opencode_bin: Explicit path of the opencode binary, if any.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once at init.
         """
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.opencode_bin = opencode_bin or resolve_opencode()
+        self.contract = contract or active_contract()
 
-        core_path = prefix_path()
+        core_path = prefix_path(self.contract)
         if core_text is not None:
             self.core_text = core_text
         elif core_path.exists():
@@ -252,7 +256,7 @@ class OpencodeRunner:
         prompt_payload = (
             f"{self.core_text}{INSTRUCTION_GUARD}\n\n"
             f"## DỮ LIỆU ĐẦU VÀO:\n{task_content}\n\n"
-            "CHỈ TRẢ VỀ DUY NHẤT MẢNG JSON HỢP LỆ THEO CHUẨN V2-LEAN:"
+            f"CHỈ TRẢ VỀ DUY NHẤT MẢNG JSON HỢP LỆ THEO CHUẨN {CONTRACT_VERSIONS[self.contract].upper()}:"
         )
 
         models_to_try = [self.model] + [m for m in FALLBACK_MODELS if m != self.model]
@@ -366,7 +370,7 @@ class OpencodeRunner:
                         lines = lines[:-1]
                     cleaned_text = "\n".join(lines).strip()
 
-                parsed = validate_response(cleaned_text, packet_items)
+                parsed = validate_response(cleaned_text, packet_items, impacts=(self.contract == "v3"))
                 valid_recs = list(parsed.records.values())
                 contract_meta = result_meta(parsed)
                 domain_errors = contract_meta.get("domain_errors", [])
@@ -408,6 +412,7 @@ class OpencodeRunner:
                 model_used,
                 sampling={"temperature": 0.1, "max_tokens": 32000},
                 prefix_sha256=hashlib.sha256(self.core_text.encode("utf-8")).hexdigest(),
+                contract=self.contract,
             ),
             "items_expected": n_expected,
             "items_valid": n_valid,

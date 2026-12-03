@@ -21,7 +21,7 @@ from src.agent.article_contract import (
     result_meta,
     validate_response,
 )
-from src.agent.prefix import prefix_path
+from src.agent.prefix import active_contract, prefix_path
 from src.core import paths
 from src.core.staging import safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -70,6 +70,7 @@ class OpenRouterRunner:
         timeout_seconds: Maximum time for one call.
         max_tokens: Maximum completion tokens per call.
         core_text: Full system prefix text.
+        contract: Resolved contract variant (`v2` or `v3`) pinned for this runner.
     """
 
     def __init__(
@@ -79,6 +80,7 @@ class OpenRouterRunner:
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        contract: str | None = None,
     ) -> None:
         """Initialize the OpenRouterRunner.
 
@@ -88,6 +90,7 @@ class OpenRouterRunner:
             model: Inference model name.
             timeout_seconds: Maximum time for one call.
             max_tokens: Maximum completion tokens per call.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once at init.
 
         Raises:
             ValueError: If no API key is found.
@@ -106,8 +109,9 @@ class OpenRouterRunner:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.max_tokens = max_tokens
+        self.contract = contract or active_contract()
 
-        core_path = prefix_path()
+        core_path = prefix_path(self.contract)
         if core_path.exists():
             self.core_text = core_path.read_text(encoding="utf-8")
         else:
@@ -307,7 +311,7 @@ class OpenRouterRunner:
                     error_message=f"Lỗi kết nối: {exc}",
                 )
 
-        parsed = validate_response(raw_text, packet_items)
+        parsed = validate_response(raw_text, packet_items, impacts=(self.contract == "v3"))
         if parsed.counters.get("raw_records", 0) == 0:
             return OpenRouterExecutionResult(
                 ok=False,
@@ -342,7 +346,8 @@ class OpenRouterRunner:
                 "openrouter", self.model,
                 sampling={"temperature": SAMPLING["temperature"], "seed": SAMPLING["seed"],
                           "max_tokens": self.max_tokens, "reasoning": "minimal"},
-                prefix_sha256=hashlib.sha256(self.core_text.encode("utf-8")).hexdigest()),
+                prefix_sha256=hashlib.sha256(self.core_text.encode("utf-8")).hexdigest(),
+                contract=self.contract),
             "batch_id": batch_id,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "items_expected": n_expected,

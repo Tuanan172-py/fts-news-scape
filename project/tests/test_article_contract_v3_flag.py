@@ -171,21 +171,28 @@ class _Proc:
     returncode: int
 
 
-def _agy_batch(tmp_path, record: dict):
+def _agy_batch(tmp_path, record: dict, *, on_invoke=None, contract: str | None = None,
+               core_text: str | None = "CORE"):
     from src.agent.agy_runner import AgyRunner
 
     batch_id = "article_FLAG_01"
     task = tmp_path / f"{batch_id}.task.json"
     task.write_text(json.dumps({"d": DAY, "n": 1, "a": PACKET["a"]}, ensure_ascii=False),
                     encoding="utf-8")
-    events = [{"type": "init", "data": {"model": "gemini-3.8-flash-low", "tools": []}},
+    out = tmp_path / "out"
+    runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
+    events = [{"type": "init", "data": {"model": runner.model, "tools": []}},
               {"type": "result", "data": {"response": json.dumps([record], ensure_ascii=False),
                                           "usage": {"input_tokens": 1, "output_tokens": 1}}}]
     stdout = "\n".join(json.dumps(e) for e in events) + "\n"
-    out = tmp_path / "out"
-    runner = AgyRunner(profile_root=tmp_path / "profiles", work_root=tmp_path / "work")
-    res = runner.run_batch(batch_id, task, out, core_text="CORE",
-                           mock_subprocess=lambda cmd, stdin_data, env, cwd: _Proc(stdout, "", 0))
+
+    def _mock(cmd, stdin_data, env, cwd):
+        if on_invoke is not None:
+            on_invoke()
+        return _Proc(stdout, "", 0)
+
+    res = runner.run_batch(batch_id, task, out, core_text=core_text, contract=contract,
+                           mock_subprocess=_mock)
     meta = json.loads((out / f"{batch_id}.meta.json").read_text(encoding="utf-8"))
     output = json.loads((out / f"{batch_id}.output.json").read_text(encoding="utf-8"))
     return res, meta, output
@@ -208,6 +215,75 @@ def test_agy_flag_on_validates_x_and_stamps(flag, tmp_path):
     assert meta["contract_version"] == "article-compact-v3"
     assert meta["rubric_version"] == "r3"
     assert meta["prompt_hash"] == prefix.prefix_hash("v3")
+
+
+def test_agy_reads_contract_once_per_batch_even_if_flag_flips_mid_run(flag, tmp_path, monkeypatch):
+    from src.agent import agy_runner as agy_mod
+
+    flag("v2")
+    reads = []
+    real_active = agy_mod.active_contract
+
+    def _counting_active():
+        val = real_active()
+        reads.append(val)
+        return val
+
+    monkeypatch.setattr(agy_mod, "active_contract", _counting_active)
+    res, meta, output = _agy_batch(
+        tmp_path,
+        rec(),
+        on_invoke=lambda: flag("v3"),
+        core_text=None,
+    )
+    assert reads == ["v2"]
+    assert res.status == "OK"
+    assert meta["contract_version"] == "article-compact-v2"
+    assert meta["rubric_version"] is None
+    assert meta["prompt_hash"] == prefix.prefix_hash("v2") == meta["prefix_hash"]
+    assert "x" not in output[0]
+
+
+def test_agy_reads_contract_once_when_flipping_v3_to_v2_mid_run(flag, tmp_path, monkeypatch):
+    from src.agent import agy_runner as agy_mod
+
+    flag("v3")
+    reads = []
+    real_active = agy_mod.active_contract
+
+    def _counting_active():
+        val = real_active()
+        reads.append(val)
+        return val
+
+    monkeypatch.setattr(agy_mod, "active_contract", _counting_active)
+    res, meta, output = _agy_batch(
+        tmp_path,
+        rec(x=GOOD_X),
+        on_invoke=lambda: flag("v2"),
+        core_text=None,
+    )
+    assert reads == ["v3"]
+    assert res.status == "OK"
+    assert output[0]["x"] == RATED_X
+    assert meta["contract_version"] == "article-compact-v3"
+    assert meta["rubric_version"] == "r3"
+    assert meta["prompt_hash"] == prefix.prefix_hash("v3") == meta["prefix_hash"]
+
+
+def test_opencode_and_openrouter_pin_contract_at_init(flag, tmp_path, monkeypatch):
+    from src.agent import opencode_runner as oc_mod
+    from src.agent import openrouter_runner as or_mod
+
+    flag("v3")
+    oc = oc_mod.OpencodeRunner(core_text="CORE")
+    or_runner = or_mod.OpenRouterRunner(api_key="test-key")
+    flag("v2")
+    assert oc.contract == "v3"
+    assert or_runner.contract == "v3"
+    meta_oc = ac.request_meta("opencode-native", oc.model, sampling={}, contract=oc.contract)
+    assert meta_oc["contract_version"] == "article-compact-v3"
+    assert meta_oc["rubric_version"] == "r3"
 
 
 # --------------------------------------------------------------------------

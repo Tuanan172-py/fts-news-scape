@@ -705,7 +705,7 @@ def build_user_message(task_text: str) -> str:
 
 
 def request_meta(provider: str, model: str, *, sampling: dict[str, Any],
-                 prefix_sha256: str = "") -> dict[str, Any]:
+                 prefix_sha256: str = "", contract: str | None = None) -> dict[str, Any]:
     """Build the meta part that describes the call, written to the batch meta file.
 
     Args:
@@ -713,17 +713,18 @@ def request_meta(provider: str, model: str, *, sampling: dict[str, Any],
         model: Model name used.
         sampling: Sampling parameters actually sent, or the value `unsupported`.
         prefix_sha256: SHA256 hash of the system prefix that was sent.
+        contract: Explicit contract variant (`v2` or `v3`), or None for the active flag.
 
     Returns:
         Dict with the provider, model, sampling parameters, prefix hash and the
-        contract, rubric and prompt stamps of the active contract (ADR-0028 D4).
+        contract, rubric and prompt stamps of the resolved contract (ADR-0028 D4).
     """
     from src.agent.prefix import contract_stamps
 
     return {
         "agent_provider": provider,
         "model_used": model,
-        **contract_stamps(),
+        **contract_stamps(contract),
         "sampling": sampling,
         "prefix_sha256": prefix_sha256,
     }

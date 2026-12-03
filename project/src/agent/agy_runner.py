@@ -22,7 +22,7 @@ from src.agent.article_contract import (  # noqa: F401
     result_meta,
     validate_response,
 )
-from src.agent.prefix import contract_stamps, prefix_hash, prefix_path
+from src.agent.prefix import active_contract, contract_stamps, prefix_hash, prefix_path
 from src.core import paths
 from src.core.staging import safe_atomic_write, safe_json_dump
 from src.core.stdio import force_utf8_stdio
@@ -377,6 +377,7 @@ class AgyRunner:
         model: Pinned model identifier.
         timeout_seconds: Maximum wait time for one call.
         cleanup_profile: Whether to delete per-batch sandbox directories after execution.
+        contract: Explicit contract variant (`v2` or `v3`), or None to resolve per batch.
     """
 
     def __init__(
@@ -387,6 +388,7 @@ class AgyRunner:
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         cleanup_profile: bool = True,
+        contract: str | None = None,
     ):
         """Initialize the AgyRunner with isolated directory settings.
 
@@ -396,6 +398,7 @@ class AgyRunner:
             model: Model identifier to use.
             timeout_seconds: Maximum time to wait for a response.
             cleanup_profile: Delete per-batch profile and work directories after completion.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once per batch.
         """
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         self.profile_root = profile_root or (local_app / "news-scape" / "agy_profiles")
@@ -403,6 +406,7 @@ class AgyRunner:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.cleanup_profile = cleanup_profile
+        self.contract = contract
 
         self.profile_root.mkdir(parents=True, exist_ok=True)
         self.work_root.mkdir(parents=True, exist_ok=True)
@@ -414,6 +418,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         core_text: str | None = None,
+        contract: str | None = None,
         mock_subprocess: Any | None = None,
     ) -> AgyExecutionResult:
         """Run one batch and record an `agent` span when the daemon trace context exists.
@@ -423,6 +428,7 @@ class AgyRunner:
             task_path: Path of the input task.json file.
             out_dir: Directory that receives the output files.
             core_text: Canonical system prefix text.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once for this batch.
             mock_subprocess: Mock of the command call, for tests.
 
         Returns:
@@ -436,7 +442,7 @@ class AgyRunner:
                           batch=batch_id, model=self.model, entrypoint="agy -p=",
                           input_ref=str(task_path)) as sp:
             res = self._run_batch_impl(batch_id, task_path, out_dir, core_text=core_text,
-                                       mock_subprocess=mock_subprocess)
+                                       contract=contract, mock_subprocess=mock_subprocess)
             meta: dict[str, Any] = {}
             if res.status in ("OK", "PARTIAL"):
                 try:
@@ -466,6 +472,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         core_text: str | None = None,
+        contract: str | None = None,
         mock_subprocess: Any | None = None,
     ) -> AgyExecutionResult:
         """Analyze one article batch and write the results to files.
@@ -475,6 +482,7 @@ class AgyRunner:
             task_path: Path of the input task.json file.
             out_dir: Directory that receives the output files.
             core_text: Canonical system prefix text.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once for this batch.
             mock_subprocess: Mock of the command call, for tests.
 
         Returns:
@@ -482,9 +490,10 @@ class AgyRunner:
         """
         start_time = time.time()
         out_dir.mkdir(parents=True, exist_ok=True)
+        resolved_contract = contract or self.contract or active_contract()
 
         if core_text is None:
-            core_path = prefix_path()
+            core_path = prefix_path(resolved_contract)
             if not core_path.exists():
                 return AgyExecutionResult(
                     ok=False,
@@ -523,6 +532,7 @@ class AgyRunner:
                 profile_dir=profile_dir,
                 work_dir=work_dir,
                 start_time=start_time,
+                contract=resolved_contract,
                 mock_subprocess=mock_subprocess,
             )
             return res
@@ -542,6 +552,7 @@ class AgyRunner:
         profile_dir: Path,
         work_dir: Path,
         start_time: float,
+        contract: str,
         mock_subprocess: Any | None = None,
     ) -> AgyExecutionResult:
         """Invoke agy inside the prepared sandbox and classify the response.
@@ -554,6 +565,7 @@ class AgyRunner:
             profile_dir: Isolated worker profile directory.
             work_dir: Empty working directory for the child process.
             start_time: Epoch timestamp captured when the batch began.
+            contract: Resolved contract variant (`v2` or `v3`) pinned for this batch.
             mock_subprocess: Mock of the command call, for tests.
 
         Returns:
@@ -798,7 +810,7 @@ class AgyRunner:
         # Levels 7-8: unwrap and validate the contract with the validator shared by all providers.
         # Never fall back to raw NDJSON protocol stdout when structured events were parsed.
         payload_text = raw_response if events else stdout_text
-        parsed = validate_response(payload_text, packet_items)
+        parsed = validate_response(payload_text, packet_items, impacts=(contract == "v3"))
         json_salvage_error: Exception | None = None
         raw_count = parsed.counters.get("raw_records", 0)
         no_i_count = parsed.counters.get("no_i", 0)
@@ -850,8 +862,8 @@ class AgyRunner:
             "agent_provider": "agy",
             "model_used": self.model,
             "sampling": {"temperature": "unsupported", "seed": "unsupported"},
-            "prefix_hash": prefix_hash(),
-            **contract_stamps(),
+            "prefix_hash": prefix_hash(contract),
+            **contract_stamps(contract),
             "items_total": len(packet_items),
             "items_valid": len(valid_recs),
             "status": status,
@@ -882,6 +894,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         concurrency: int = 2,
+        contract: str | None = None,
     ) -> dict[str, Any]:
         """Run all article batches of a wave in parallel.
 
@@ -889,12 +902,14 @@ class AgyRunner:
             manifest_data: Content of the manifest file wave_<wave>.json.
             out_dir: Directory that receives the output files.
             concurrency: Maximum number of parallel workers.
+            contract: Explicit contract variant (`v2` or `v3`); None resolves once for the wave.
 
         Returns:
             Summary report of the whole wave.
         """
         batches = manifest_data.get("batches", [])
         wave = manifest_data.get("wave", "unknown")
+        resolved_contract = contract or self.contract or active_contract()
         results: list[AgyExecutionResult] = []
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as executor:
@@ -905,7 +920,9 @@ class AgyRunner:
                 if not task_file_str:
                     task_file_str = str(paths.article_packets_dir() / f"{bid}.task.json")
                 tpath = paths.resolve_data_path(task_file_str)
-                future = executor.submit(self.run_batch, bid, tpath, out_dir)
+                future = executor.submit(
+                    self.run_batch, bid, tpath, out_dir, contract=resolved_contract
+                )
                 future_to_batch[future] = bid
 
             for future in concurrent.futures.as_completed(future_to_batch):
