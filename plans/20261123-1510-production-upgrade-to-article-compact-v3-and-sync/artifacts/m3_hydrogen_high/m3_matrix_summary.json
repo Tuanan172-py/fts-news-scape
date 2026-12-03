@@ -1,0 +1,215 @@
+{
+ "model": "gemini-4-hydrogen-high",
+ "selected_articles": 100,
+ "source_spread": {
+  "baodautu.vn": 13,
+  "cafef.vn": 13,
+  "fireant.vn": 13,
+  "thoibaotaichinhvietnam.vn": 13,
+  "tinnhanhchungkhoan.vn": 12,
+  "vietnambiz.vn": 12,
+  "vietstock.vn": 12,
+  "vneconomy.vn": 12
+ },
+ "prefix_hashes": {
+  "v2": "80c6edfe7891330b",
+  "v3": "6df41447b856aa83"
+ },
+ "aborted_reason": null,
+ "runs": {
+  "b25_v2": {
+   "articles": 100,
+   "pass1": {
+    "batches": 4,
+    "items_total": 100,
+    "items_valid": 100,
+    "raw_records": 100,
+    "truncated_articles": 0,
+    "input_tokens": 163361,
+    "output_tokens": 92312,
+    "thinking_tokens": 58390,
+    "total_tokens": 255673,
+    "latency_s": 496.38,
+    "status_ok": 4,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "repair": {
+    "batches": 0,
+    "items_total": 0,
+    "items_valid": 0,
+    "raw_records": 0,
+    "truncated_articles": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "thinking_tokens": 0,
+    "total_tokens": 0,
+    "latency_s": 0.0,
+    "status_ok": 0,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "total": {
+    "batches": 4,
+    "items_valid": 100,
+    "completion_rate": 1.0,
+    "pass1_truncation_rate": 0.0,
+    "missing_x_count": 0,
+    "input_tokens": 163361,
+    "output_tokens": 92312,
+    "thinking_tokens": 58390,
+    "total_tokens": 255673,
+    "tokens_per_valid_article": 2556.7,
+    "latency_s": 496.38,
+    "seconds_per_valid_article": 4.96,
+    "quota_hits": 0
+   }
+  },
+  "b25_v3": {
+   "articles": 100,
+   "pass1": {
+    "batches": 4,
+    "items_total": 100,
+    "items_valid": 100,
+    "raw_records": 100,
+    "truncated_articles": 0,
+    "input_tokens": 169581,
+    "output_tokens": 125560,
+    "thinking_tokens": 69471,
+    "total_tokens": 295141,
+    "latency_s": 646.34,
+    "status_ok": 4,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "repair": {
+    "batches": 0,
+    "items_total": 0,
+    "items_valid": 0,
+    "raw_records": 0,
+    "truncated_articles": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "thinking_tokens": 0,
+    "total_tokens": 0,
+    "latency_s": 0.0,
+    "status_ok": 0,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "total": {
+    "batches": 4,
+    "items_valid": 100,
+    "completion_rate": 1.0,
+    "pass1_truncation_rate": 0.0,
+    "missing_x_count": 0,
+    "input_tokens": 169581,
+    "output_tokens": 125560,
+    "thinking_tokens": 69471,
+    "total_tokens": 295141,
+    "tokens_per_valid_article": 2951.4,
+    "latency_s": 646.34,
+    "seconds_per_valid_article": 6.46,
+    "quota_hits": 0
+   }
+  },
+  "b50_v2": {
+   "articles": 100,
+   "pass1": {
+    "batches": 2,
+    "items_total": 100,
+    "items_valid": 66,
+    "raw_records": 66,
+    "truncated_articles": 34,
+    "input_tokens": 99013,
+    "output_tokens": 41613,
+    "thinking_tokens": 17586,
+    "total_tokens": 140626,
+    "latency_s": 211.7,
+    "status_ok": 0,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "repair": {
+    "batches": 2,
+    "items_total": 37,
+    "items_valid": 34,
+    "raw_records": 34,
+    "truncated_articles": 3,
+    "input_tokens": 63428,
+    "output_tokens": 27305,
+    "thinking_tokens": 15693,
+    "total_tokens": 90733,
+    "latency_s": 143.5,
+    "status_ok": 1,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "total": {
+    "batches": 4,
+    "items_valid": 100,
+    "completion_rate": 1.0,
+    "pass1_truncation_rate": 0.34,
+    "missing_x_count": 0,
+    "input_tokens": 162441,
+    "output_tokens": 68918,
+    "thinking_tokens": 33279,
+    "total_tokens": 231359,
+    "tokens_per_valid_article": 2313.6,
+    "latency_s": 355.2,
+    "seconds_per_valid_article": 3.55,
+    "quota_hits": 0
+   }
+  },
+  "b50_v3": {
+   "articles": 100,
+   "pass1": {
+    "batches": 2,
+    "items_total": 100,
+    "items_valid": 65,
+    "raw_records": 66,
+    "truncated_articles": 34,
+    "input_tokens": 102123,
+    "output_tokens": 80744,
+    "thinking_tokens": 45829,
+    "total_tokens": 182867,
+    "latency_s": 421.28,
+    "status_ok": 0,
+    "quota_hits": 0,
+    "domain_errors": {
+     "range:c:19": 1
+    }
+   },
+   "repair": {
+    "batches": 2,
+    "items_total": 39,
+    "items_valid": 35,
+    "raw_records": 35,
+    "truncated_articles": 4,
+    "input_tokens": 67446,
+    "output_tokens": 51442,
+    "thinking_tokens": 33730,
+    "total_tokens": 118888,
+    "latency_s": 285.79,
+    "status_ok": 1,
+    "quota_hits": 0,
+    "domain_errors": {}
+   },
+   "total": {
+    "batches": 4,
+    "items_valid": 100,
+    "completion_rate": 1.0,
+    "pass1_truncation_rate": 0.34,
+    "missing_x_count": 0,
+    "input_tokens": 169569,
+    "output_tokens": 132186,
+    "thinking_tokens": 79559,
+    "total_tokens": 301755,
+    "tokens_per_valid_article": 3017.6,
+    "latency_s": 707.07,
+    "seconds_per_valid_article": 7.07,
+    "quota_hits": 0
+   }
+  }
+ }
+}

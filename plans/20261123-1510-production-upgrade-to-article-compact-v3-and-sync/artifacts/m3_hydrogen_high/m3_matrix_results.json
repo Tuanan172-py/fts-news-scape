@@ -1,0 +1,934 @@
+{
+ "mode": "stratified_matrix",
+ "since": "2026-11-28T00:00:00",
+ "model": "gemini-4-hydrogen-high",
+ "selected_articles": 100,
+ "source_spread": {
+  "baodautu.vn": 13,
+  "cafef.vn": 13,
+  "fireant.vn": 13,
+  "thoibaotaichinhvietnam.vn": 13,
+  "tinnhanhchungkhoan.vn": 12,
+  "vietnambiz.vn": 12,
+  "vietstock.vn": 12,
+  "vneconomy.vn": 12
+ },
+ "batch_sizes": [
+  25,
+  50
+ ],
+ "arms": [
+  "v2",
+  "v3"
+ ],
+ "max_repair_rounds": 2,
+ "prefix_hashes": {
+  "v2": "80c6edfe7891330b",
+  "v3": "6df41447b856aa83"
+ },
+ "runs": {
+  "b25_v2": {
+   "batch_size": 25,
+   "contract": "v2",
+   "summary": {
+    "articles": 100,
+    "pass1": {
+     "batches": 4,
+     "items_total": 100,
+     "items_valid": 100,
+     "raw_records": 100,
+     "truncated_articles": 0,
+     "input_tokens": 163361,
+     "output_tokens": 92312,
+     "thinking_tokens": 58390,
+     "total_tokens": 255673,
+     "latency_s": 496.38,
+     "status_ok": 4,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "repair": {
+     "batches": 0,
+     "items_total": 0,
+     "items_valid": 0,
+     "raw_records": 0,
+     "truncated_articles": 0,
+     "input_tokens": 0,
+     "output_tokens": 0,
+     "thinking_tokens": 0,
+     "total_tokens": 0,
+     "latency_s": 0.0,
+     "status_ok": 0,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "total": {
+     "batches": 4,
+     "items_valid": 100,
+     "completion_rate": 1.0,
+     "pass1_truncation_rate": 0.0,
+     "missing_x_count": 0,
+     "input_tokens": 163361,
+     "output_tokens": 92312,
+     "thinking_tokens": 58390,
+     "total_tokens": 255673,
+     "tokens_per_valid_article": 2556.7,
+     "latency_s": 496.38,
+     "seconds_per_valid_article": 4.96,
+     "quota_hits": 0
+    }
+   },
+   "pass1_records": [
+    {
+     "batch_id": "article_M3_v2_b25_01",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b25_01",
+      "created_at": "2026-12-03T09:53:32.809042+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 37155,
+       "output_tokens": 27981,
+       "thinking_tokens": 19257,
+       "cache_read_tokens": 0,
+       "total_tokens": 65136
+      },
+      "latency_seconds": 179.06,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v2_b25_02",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b25_02",
+      "created_at": "2026-12-03T09:52:08.171887+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 43646,
+       "output_tokens": 18076,
+       "thinking_tokens": 9972,
+       "cache_read_tokens": 0,
+       "total_tokens": 61722
+      },
+      "latency_seconds": 94.41,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v2_b25_03",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b25_03",
+      "created_at": "2026-12-03T09:53:53.029393+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 39541,
+       "output_tokens": 19937,
+       "thinking_tokens": 11949,
+       "cache_read_tokens": 0,
+       "total_tokens": 59478
+      },
+      "latency_seconds": 104.71,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v2_b25_04",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b25_04",
+      "created_at": "2026-12-03T09:55:31.139388+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 43019,
+       "output_tokens": 26318,
+       "thinking_tokens": 17212,
+       "cache_read_tokens": 0,
+       "total_tokens": 69337
+      },
+      "latency_seconds": 118.2,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ],
+   "repair_records": []
+  },
+  "b25_v3": {
+   "batch_size": 25,
+   "contract": "v3",
+   "summary": {
+    "articles": 100,
+    "pass1": {
+     "batches": 4,
+     "items_total": 100,
+     "items_valid": 100,
+     "raw_records": 100,
+     "truncated_articles": 0,
+     "input_tokens": 169581,
+     "output_tokens": 125560,
+     "thinking_tokens": 69471,
+     "total_tokens": 295141,
+     "latency_s": 646.34,
+     "status_ok": 4,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "repair": {
+     "batches": 0,
+     "items_total": 0,
+     "items_valid": 0,
+     "raw_records": 0,
+     "truncated_articles": 0,
+     "input_tokens": 0,
+     "output_tokens": 0,
+     "thinking_tokens": 0,
+     "total_tokens": 0,
+     "latency_s": 0.0,
+     "status_ok": 0,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "total": {
+     "batches": 4,
+     "items_valid": 100,
+     "completion_rate": 1.0,
+     "pass1_truncation_rate": 0.0,
+     "missing_x_count": 0,
+     "input_tokens": 169581,
+     "output_tokens": 125560,
+     "thinking_tokens": 69471,
+     "total_tokens": 295141,
+     "tokens_per_valid_article": 2951.4,
+     "latency_s": 646.34,
+     "seconds_per_valid_article": 6.46,
+     "quota_hits": 0
+    }
+   },
+   "pass1_records": [
+    {
+     "batch_id": "article_M3_v3_b25_01",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_b25_01",
+      "created_at": "2026-12-03T09:59:07.654433+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 38710,
+       "output_tokens": 34577,
+       "thinking_tokens": 17342,
+       "cache_read_tokens": 0,
+       "total_tokens": 73287
+      },
+      "latency_seconds": 216.28,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v3_b25_02",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_b25_02",
+      "created_at": "2026-12-03T09:58:20.145498+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 45201,
+       "output_tokens": 36153,
+       "thinking_tokens": 21987,
+       "cache_read_tokens": 0,
+       "total_tokens": 81354
+      },
+      "latency_seconds": 168.75,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v3_b25_03",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_b25_03",
+      "created_at": "2026-12-03T10:00:36.982535+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 41096,
+       "output_tokens": 28531,
+       "thinking_tokens": 15680,
+       "cache_read_tokens": 0,
+       "total_tokens": 69627
+      },
+      "latency_seconds": 136.65,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v3_b25_04",
+     "n": 25,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_b25_04",
+      "created_at": "2026-12-03T10:01:12.498636+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 25,
+      "items_valid": 25,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 44574,
+       "output_tokens": 26299,
+       "thinking_tokens": 14462,
+       "cache_read_tokens": 0,
+       "total_tokens": 70873
+      },
+      "latency_seconds": 124.66,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 25
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ],
+   "repair_records": []
+  },
+  "b50_v2": {
+   "batch_size": 50,
+   "contract": "v2",
+   "summary": {
+    "articles": 100,
+    "pass1": {
+     "batches": 2,
+     "items_total": 100,
+     "items_valid": 66,
+     "raw_records": 66,
+     "truncated_articles": 34,
+     "input_tokens": 99013,
+     "output_tokens": 41613,
+     "thinking_tokens": 17586,
+     "total_tokens": 140626,
+     "latency_s": 211.7,
+     "status_ok": 0,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "repair": {
+     "batches": 2,
+     "items_total": 37,
+     "items_valid": 34,
+     "raw_records": 34,
+     "truncated_articles": 3,
+     "input_tokens": 63428,
+     "output_tokens": 27305,
+     "thinking_tokens": 15693,
+     "total_tokens": 90733,
+     "latency_s": 143.5,
+     "status_ok": 1,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "total": {
+     "batches": 4,
+     "items_valid": 100,
+     "completion_rate": 1.0,
+     "pass1_truncation_rate": 0.34,
+     "missing_x_count": 0,
+     "input_tokens": 162441,
+     "output_tokens": 68918,
+     "thinking_tokens": 33279,
+     "total_tokens": 231359,
+     "tokens_per_valid_article": 2313.6,
+     "latency_s": 355.2,
+     "seconds_per_valid_article": 3.55,
+     "quota_hits": 0
+    }
+   },
+   "pass1_records": [
+    {
+     "batch_id": "article_M3_v2_b50_01",
+     "n": 50,
+     "status": "PARTIAL",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b50_01",
+      "created_at": "2026-12-03T10:03:07.239676+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 50,
+      "items_valid": 35,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 49609,
+       "output_tokens": 23967,
+       "thinking_tokens": 9435,
+       "cache_read_tokens": 0,
+       "total_tokens": 73576
+      },
+      "latency_seconds": 114.58,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 35
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v2_b50_02",
+     "n": 50,
+     "status": "PARTIAL",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_b50_02",
+      "created_at": "2026-12-03T10:02:49.744702+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 50,
+      "items_valid": 31,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 49404,
+       "output_tokens": 17646,
+       "thinking_tokens": 8151,
+       "cache_read_tokens": 0,
+       "total_tokens": 67050
+      },
+      "latency_seconds": 97.12,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 31
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ],
+   "repair_records": [
+    {
+     "round": 1,
+     "batch_id": "article_M3_v2_r1_b50_01",
+     "n": 34,
+     "status": "PARTIAL",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_r1_b50_01",
+      "created_at": "2026-12-03T10:04:48.752292+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 34,
+      "items_valid": 31,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 51022,
+       "output_tokens": 19123,
+       "thinking_tokens": 8809,
+       "cache_read_tokens": 0,
+       "total_tokens": 70145
+      },
+      "latency_seconds": 101.37,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 31
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "round": 2,
+     "batch_id": "article_M3_v2_r2_b50_01",
+     "n": 3,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v2_r2_b50_01",
+      "created_at": "2026-12-03T10:05:30.941747+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "80c6edfe7891330b",
+      "contract_version": "article-compact-v2",
+      "rubric_version": null,
+      "prompt_hash": "80c6edfe7891330b",
+      "items_total": 3,
+      "items_valid": 3,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 12406,
+       "output_tokens": 8182,
+       "thinking_tokens": 6884,
+       "cache_read_tokens": 0,
+       "total_tokens": 20588
+      },
+      "latency_seconds": 42.13,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 3
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ]
+  },
+  "b50_v3": {
+   "batch_size": 50,
+   "contract": "v3",
+   "summary": {
+    "articles": 100,
+    "pass1": {
+     "batches": 2,
+     "items_total": 100,
+     "items_valid": 65,
+     "raw_records": 66,
+     "truncated_articles": 34,
+     "input_tokens": 102123,
+     "output_tokens": 80744,
+     "thinking_tokens": 45829,
+     "total_tokens": 182867,
+     "latency_s": 421.28,
+     "status_ok": 0,
+     "quota_hits": 0,
+     "domain_errors": {
+      "range:c:19": 1
+     }
+    },
+    "repair": {
+     "batches": 2,
+     "items_total": 39,
+     "items_valid": 35,
+     "raw_records": 35,
+     "truncated_articles": 4,
+     "input_tokens": 67446,
+     "output_tokens": 51442,
+     "thinking_tokens": 33730,
+     "total_tokens": 118888,
+     "latency_s": 285.79,
+     "status_ok": 1,
+     "quota_hits": 0,
+     "domain_errors": {}
+    },
+    "total": {
+     "batches": 4,
+     "items_valid": 100,
+     "completion_rate": 1.0,
+     "pass1_truncation_rate": 0.34,
+     "missing_x_count": 0,
+     "input_tokens": 169569,
+     "output_tokens": 132186,
+     "thinking_tokens": 79559,
+     "total_tokens": 301755,
+     "tokens_per_valid_article": 3017.6,
+     "latency_s": 707.07,
+     "seconds_per_valid_article": 7.07,
+     "quota_hits": 0
+    }
+   },
+   "pass1_records": [
+    {
+     "batch_id": "article_M3_v3_b50_01",
+     "n": 50,
+     "status": "PARTIAL",
+     "error": "i=3: range:c:19",
+     "meta": {
+      "batch_id": "article_M3_v3_b50_01",
+      "created_at": "2026-12-03T10:09:38.849271+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 50,
+      "items_valid": 34,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 51164,
+       "output_tokens": 46846,
+       "thinking_tokens": 27945,
+       "cache_read_tokens": 0,
+       "total_tokens": 98010
+      },
+      "latency_seconds": 247.7,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 35
+      },
+      "domain_errors": [
+       "i=3: range:c:19"
+      ],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "batch_id": "article_M3_v3_b50_02",
+     "n": 50,
+     "status": "PARTIAL",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_b50_02",
+      "created_at": "2026-12-03T10:08:24.708188+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 50,
+      "items_valid": 31,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 50959,
+       "output_tokens": 33898,
+       "thinking_tokens": 17884,
+       "cache_read_tokens": 0,
+       "total_tokens": 84857
+      },
+      "latency_seconds": 173.58,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 31
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ],
+   "repair_records": [
+    {
+     "round": 1,
+     "batch_id": "article_M3_v3_r1_b50_01",
+     "n": 35,
+     "status": "PARTIAL",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_r1_b50_01",
+      "created_at": "2026-12-03T10:13:05.440665+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 35,
+      "items_valid": 31,
+      "status": "PARTIAL",
+      "usage": {
+       "input_tokens": 52415,
+       "output_tokens": 36842,
+       "thinking_tokens": 22050,
+       "cache_read_tokens": 0,
+       "total_tokens": 89257
+      },
+      "latency_seconds": 206.32,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 31
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    },
+    {
+     "round": 2,
+     "batch_id": "article_M3_v3_r2_b50_01",
+     "n": 4,
+     "status": "OK",
+     "error": "",
+     "meta": {
+      "batch_id": "article_M3_v3_r2_b50_01",
+      "created_at": "2026-12-03T10:14:25.066364+00:00",
+      "agent_provider": "agy",
+      "model_used": "gemini-4-hydrogen-high",
+      "sampling": {
+       "temperature": "unsupported",
+       "seed": "unsupported"
+      },
+      "prefix_hash": "6df41447b856aa83",
+      "contract_version": "article-compact-v3",
+      "rubric_version": "r3",
+      "prompt_hash": "6df41447b856aa83",
+      "items_total": 4,
+      "items_valid": 4,
+      "status": "OK",
+      "usage": {
+       "input_tokens": 15031,
+       "output_tokens": 14600,
+       "thinking_tokens": 11680,
+       "cache_read_tokens": 0,
+       "total_tokens": 29631
+      },
+      "latency_seconds": 79.47,
+      "transport": {
+       "envelope": 0,
+       "fence": 0,
+       "prose_prefix": 0,
+       "broken": 0,
+       "raw_records": 4
+      },
+      "domain_errors": [],
+      "tool_invoked": false,
+      "denied_actions": false,
+      "attempts": 1
+     }
+    }
+   ]
+  }
+ },
+ "aborted_reason": null
+}
