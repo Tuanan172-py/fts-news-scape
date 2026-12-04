@@ -504,6 +504,10 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
             if "x" in rec:
                 gold["x"] = rec["x"]
             gold.update(stamps)
+            gold["processing_metadata"] = {
+                "agent_provider": batch_provider,
+                "model_used": batch_model,
+            }
             gold_rows.append(gold)
         else:
             gold_skipped.append((idx, reason))

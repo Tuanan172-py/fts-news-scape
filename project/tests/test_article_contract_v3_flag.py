@@ -314,24 +314,32 @@ def test_expand_flag_off_adds_only_stamps(tmp_path, monkeypatch):
             "rubric_version": None, "prompt_hash": "0123456789abcdef"}
     gold = _expand(tmp_path, monkeypatch, [clean], meta)
     before, _ = build_gold_output("aid-1", clean, PARAS)
-    assert {k: v for k, v in gold.items() if k not in PROVENANCE_COLUMNS} == before
+    extra = set(PROVENANCE_COLUMNS) | {"processing_metadata"}
+    assert {k: v for k, v in gold.items() if k not in extra} == before
     assert gold["contract_version"] == "article-compact-v2"
     assert gold["prompt_hash"] == "0123456789abcdef"
+    assert gold["processing_metadata"] == {"agent_provider": "agy", "model_used": "m"}
     assert "x" not in gold and "rubric_version" not in gold
 
 
 def test_expand_v3_batch_carries_x(tmp_path, monkeypatch):
     clean = ac.validate_record(rec(x=GOOD_X), PARAS, impacts=True)[0]
-    meta = {"agent_provider": "agy", "model_used": "m", "contract_version": "article-compact-v3",
+    meta = {"agent_provider": "agy", "model_used": "gemini-4-hydrogen-high",
+            "contract_version": "article-compact-v3",
             "rubric_version": "r3", "prompt_hash": "fedcba9876543210"}
     gold = _expand(tmp_path, monkeypatch, [clean], meta)
     assert gold["x"] == RATED_X and gold["rubric_version"] == "r3"
+    assert gold["processing_metadata"] == {
+        "agent_provider": "agy",
+        "model_used": "gemini-4-hydrogen-high",
+    }
 
 
 def test_provenance_columns_are_last_and_nullable_strings():
     names = [f.name for f in LAKEHOUSE_ARTICLE_SCHEMA]
-    assert tuple(names[-4:]) == PROVENANCE_COLUMNS == (
-        "x", "contract_version", "rubric_version", "prompt_hash")
+    assert tuple(names[-6:]) == PROVENANCE_COLUMNS == (
+        "x", "contract_version", "rubric_version", "prompt_hash",
+        "agent_provider", "model_used")
     for name in PROVENANCE_COLUMNS:
         field = LAKEHOUSE_ARTICLE_SCHEMA.field(name)
         assert field.type == pa.string() and field.nullable
@@ -342,13 +350,15 @@ def test_sanitize_flag_off_differs_only_in_new_columns():
     base = {"article_id": "a1", "url": "u", "title": "t", "summary": "s", "key_points": ["k"],
             "citations": ["c"], "entities": ["E"], "published_at": "2026-11-09T09:00:00+07:00"}
     stamped = {**base, "contract_version": "article-compact-v2",
-               "prompt_hash": "0123456789abcdef"}
+               "prompt_hash": "0123456789abcdef",
+               "agent_provider": "agy", "model_used": "gemini-4-hydrogen-high"}
     old = sanitize_article_record(base, "d", "b", "2026-11-09T00:00:00Z")
     new = sanitize_article_record(stamped, "d", "b", "2026-11-09T00:00:00Z")
     assert {k: v for k, v in new.items() if k not in PROVENANCE_COLUMNS} == \
         {k: v for k, v in old.items() if k not in PROVENANCE_COLUMNS}
-    assert (new["x"], new["contract_version"], new["rubric_version"], new["prompt_hash"]) == \
-        (None, "article-compact-v2", None, "0123456789abcdef")
+    assert (new["x"], new["contract_version"], new["rubric_version"], new["prompt_hash"],
+            new["agent_provider"], new["model_used"]) == \
+        (None, "article-compact-v2", None, "0123456789abcdef", "agy", "gemini-4-hydrogen-high")
     assert all(old[k] is None for k in PROVENANCE_COLUMNS)
 
 
@@ -367,20 +377,24 @@ def test_obt2_and_obt3_partitions_read_together(tmp_path):
     new_path = tmp_path / "obt3.parquet"
     new_path.write_bytes(records_to_parquet_bytes(
         [{"article_id": "new", "x": RATED_X, "contract_version": "article-compact-v3",
-          "rubric_version": "r3", "prompt_hash": "fedcba9876543210"}], "d", "b"))
+          "rubric_version": "r3", "prompt_hash": "fedcba9876543210",
+          "agent_provider": "agy", "model_used": "gemini-4-hydrogen-high"}], "d", "b"))
     con = duckdb.connect()
     rows = con.execute(
-        "SELECT article_id, x, contract_version, rubric_version, prompt_hash FROM read_parquet(?, "
+        "SELECT article_id, x, contract_version, rubric_version, prompt_hash, "
+        "agent_provider, model_used FROM read_parquet(?, "
         "union_by_name = true) ORDER BY article_id",
         [[old_path.as_posix(), new_path.as_posix()]]).fetchall()
     assert rows[0][0] == "new" and json.loads(rows[0][1]) == RATED_X
-    assert rows[0][2:] == ("article-compact-v3", "r3", "fedcba9876543210")
-    assert rows[1] == ("old", None, None, None, None)
+    assert rows[0][2:] == (
+        "article-compact-v3", "r3", "fedcba9876543210", "agy", "gemini-4-hydrogen-high")
+    assert rows[1] == ("old", None, None, None, None, None, None)
 
 
 def test_research_partition_fills_the_columns(env):
     ids = env["ids"]
-    env["both"]("ok", x=RATED_X, contract_version="article-compact-v3", rubric_version="r3",
+    env["both"]("ok", model_used="gemini-4-hydrogen-high", x=RATED_X,
+                contract_version="article-compact-v3", rubric_version="r3",
                 prompt_hash="fedcba9876543210")
     out = _publish(env)
     assert out.status == "published", out.message
@@ -390,23 +404,68 @@ def test_research_partition_fills_the_columns(env):
     assert json.loads(ok["x"]) == RATED_X
     assert (ok["contract_version"], ok["rubric_version"], ok["prompt_hash"]) == (
         "article-compact-v3", "r3", "fedcba9876543210")
+    assert ok["agent_provider"] == "agy" and ok["model_used"] == "gemini-4-hydrogen-high"
     legacy = rows[ids["inh"]]
-    assert all(legacy[k] is None for k in PROVENANCE_COLUMNS)
+    assert all(legacy[k] is None for k in ("x", "contract_version", "rubric_version", "prompt_hash", "model_used"))
+    assert legacy["agent_provider"] == "agy"
     man = json.loads((env["target"] / production.MANIFEST).read_text(encoding="utf-8"))
-    assert man["obt_schema"] == "obt/3" and man["columns"][-4:] == list(PROVENANCE_COLUMNS)
+    assert man["obt_schema"] == "obt/3" and man["columns"][-6:] == list(PROVENANCE_COLUMNS)
 
 
 def test_sandbox_obt_fills_the_columns(env, tmp_path):
     from src.export.publisher import _build_obt_parquet
 
     ids = env["ids"]
-    env["both"]("ok", contract_version="article-compact-v2", prompt_hash="0123456789abcdef")
+    env["both"]("ok", model_used="gemini-4-hydrogen-high",
+                contract_version="article-compact-v2", prompt_hash="0123456789abcdef")
     out = tmp_path / "obt.parquet"
     _build_obt_parquet(env["db"], date.fromisoformat(DAY), out)
     rows = {r["article_id"]: r for r in pq.read_table(out).to_pylist()}
     ok = rows[ids["ok"]]
-    assert (ok["x"], ok["contract_version"], ok["rubric_version"], ok["prompt_hash"]) == (
-        None, "article-compact-v2", None, "0123456789abcdef")
+    assert (ok["x"], ok["contract_version"], ok["rubric_version"], ok["prompt_hash"],
+            ok["agent_provider"], ok["model_used"]) == (
+        None, "article-compact-v2", None, "0123456789abcdef", "agy", "gemini-4-hydrogen-high")
+
+
+def test_expand_to_runner_ingest_preserves_provider_and_model(tmp_path, monkeypatch):
+    from src.agent.runner import AgentRunner
+    from src.core.models import Article
+    from src.db.store import ArticleStore
+
+    monkeypatch.setenv("MONOCLE_DATA_DIR", str(tmp_path / "data"))
+    store = ArticleStore(db_path=tmp_path / "data" / "monocle.db")
+    art = Article(
+        url="https://cafef.vn/hpg-q3.chn",
+        title="HPG báo lãi quý 3 tăng 25%",
+        source_domain="cafef.vn",
+        content_text="\n\n".join(PARAS),
+        fetched_at=f"{DAY}T09:00:00+07:00",
+        published_at=f"{DAY}T08:50:00+07:00",
+        symbols=["HPG"],
+    )
+    store.insert(art)
+    conn = sqlite3.connect(tmp_path / "data" / "monocle.db")
+    aid = conn.execute("SELECT url_title_hash FROM articles").fetchone()[0]
+    conn.close()
+
+    clean = ac.validate_record(rec(x=GOOD_X), PARAS, impacts=True)[0]
+    meta = {
+        "agent_provider": "agy",
+        "model_used": "gemini-4-hydrogen-high",
+        "contract_version": "article-compact-v3",
+        "rubric_version": "r3",
+        "prompt_hash": "fedcba9876543210",
+    }
+    gold = _expand(tmp_path, monkeypatch, [clean], meta)
+    gold["article_id"] = aid
+    runner = AgentRunner(store=store, task_dir=tmp_path / "tasks")
+    res = runner.ingest_output(gold)
+    assert res["ok"] is True, res
+
+    conn = sqlite3.connect(tmp_path / "data" / "monocle.db")
+    row = conn.execute("SELECT agent_provider, model_used FROM agent_outputs WHERE article_id = ?", (aid,)).fetchone()
+    conn.close()
+    assert row == ("agy", "gemini-4-hydrogen-high")
 
 
 def test_master_migration_adds_the_nullable_column(tmp_path):

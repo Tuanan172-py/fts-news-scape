@@ -54,6 +54,8 @@ LAKEHOUSE_ARTICLE_SCHEMA = pa.schema(
         ("contract_version", pa.string()),
         ("rubric_version", pa.string()),
         ("prompt_hash", pa.string()),
+        ("agent_provider", pa.string()),
+        ("model_used", pa.string()),
     ]
 )
 
@@ -62,8 +64,11 @@ PIT_COLUMNS = (
     "first_seen_at", "published_at_precision", "analyzed_at",
     "story_id", "story_role", "story_n_sources",
 )
-# Columns added by ADR-0028 D4, in schema order; always the last four.
-PROVENANCE_COLUMNS = ("x", "contract_version", "rubric_version", "prompt_hash")
+# Columns added by ADR-0028 D4, in schema order; always the last six.
+PROVENANCE_COLUMNS = (
+    "x", "contract_version", "rubric_version", "prompt_hash",
+    "agent_provider", "model_used",
+)
 PUBLISHED_PRECISIONS = frozenset({"datetime", "date", "missing"})
 
 
@@ -254,6 +259,8 @@ def sanitize_article_record(
         "contract_version": _opt_str(record.get("contract_version")),
         "rubric_version": _opt_str(record.get("rubric_version")),
         "prompt_hash": _opt_str(record.get("prompt_hash")),
+        "agent_provider": _opt_str(record.get("agent_provider")),
+        "model_used": _opt_str(record.get("model_used")),
     }
 
 

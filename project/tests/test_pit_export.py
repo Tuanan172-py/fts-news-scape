@@ -81,7 +81,7 @@ def test_manifest_reports_schema_and_freshness(env):
     _publish(env)
     man = json.loads((env["target"] / production.MANIFEST).read_text(encoding="utf-8"))
     assert man["obt_schema"] == production.OBT_SCHEMA
-    assert man["columns"][-1] == "prompt_hash"
+    assert man["columns"][-1] == PROVENANCE_COLUMNS[-1]
     fr = man["freshness"]
     assert fr["newest_first_seen_at"] == "2026-11-09T09:00:00+07:00"
     assert fr["date_only_share"] == 0.0

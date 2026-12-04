@@ -160,13 +160,13 @@ def day_records(conn: sqlite3.Connection, day: str) -> list[dict[str, Any]]:
             "SELECT a.article_id, a.url, a.title, a.source_domain, a.published_at, a.fetched_at, "
             "a.summary, a.key_points_json, a.implication, a.sentiment, a.time_sensitivity, "
             "a.citations_json, a.symbols, a.categories, a.raw_sha256, a.analysis_provider, "
-            "a.analysis_at, a.entity_source, s.story_id, s.story_role, s.n_sources, "
-            "a.analysis_meta_json "
+            "a.analysis_model, a.analysis_at, a.entity_source, s.story_id, s.story_role, "
+            "s.n_sources, a.analysis_meta_json "
             "FROM articles a LEFT JOIN article_story s ON s.article_id = a.article_id "
             "WHERE a.published_date = ? "
             "ORDER BY COALESCE(a.published_at, a.fetched_at) DESC, a.article_id", (day,)):
         (aid, url, title, domain, pub, fetched, summary, kp, implication, sentiment, ts, cit,
-         symbols, categories, raw_sha, provider, analysis_at, entity_source,
+         symbols, categories, raw_sha, provider, model, analysis_at, entity_source,
          story_id, story_role, n_sources, analysis_meta) = r
         meta = json.loads(analysis_meta) if analysis_meta else {}
         e = ents.get(aid, [])
@@ -196,6 +196,7 @@ def day_records(conn: sqlite3.Connection, day: str) -> list[dict[str, Any]]:
             "story_n_sources": n_sources,
             "x": meta.get("x"), "contract_version": meta.get("contract_version"),
             "rubric_version": meta.get("rubric_version"), "prompt_hash": meta.get("prompt_hash"),
+            "agent_provider": provider, "model_used": model,
         })
     return out
 

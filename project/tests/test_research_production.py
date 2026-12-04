@@ -58,11 +58,14 @@ def env(tmp_path, monkeypatch):
     ids = {r[0].rsplit("/", 1)[1]: r[1] for r in conn.execute("SELECT url, url_title_hash FROM articles")}
     conn.close()
 
-    def both(key, ag_dod=1, l1_dod=1, l1_source="agent", **over):
+    def both(key, ag_dod=1, l1_dod=1, l1_source="agent", model_used=None, **over):
         aid = ids[key]
-        store.insert_agent_output({"article_id": aid, "raw_sha256": f"s-{key}",
-                                   "output_json": _agent_doc(aid, **over), "dod_pass": ag_dod,
-                                   "agent_provider": "agy", "created_at": TS})
+        ag_row = {"article_id": aid, "raw_sha256": f"s-{key}",
+                  "output_json": _agent_doc(aid, **over), "dod_pass": ag_dod,
+                  "agent_provider": "agy", "created_at": TS}
+        if model_used is not None:
+            ag_row["model_used"] = model_used
+        store.insert_agent_output(ag_row)
         store.insert_l1_output({"article_id": aid, "output_json": _l1_doc(aid), "dod_pass": l1_dod,
                                 "created_at": TS, "l1_source": l1_source})
 

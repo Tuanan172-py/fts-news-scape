@@ -375,7 +375,8 @@ def _build_obt_parquet(db: Path, day: date, out: Path) -> int:
     )
     SELECT a.article_id, a.title, a.url, a.source_domain,
            a.published_at, a.fetched_at, a.symbols, a.categories,
-           ag.raw_sha256, ag.output_json AS agent_json, ag.agent_provider, ag.created_at AS agent_created_at,
+           ag.raw_sha256, ag.output_json AS agent_json, ag.agent_provider, ag.model_used,
+           ag.created_at AS agent_created_at,
            l1.output_json AS l1_json, l1.l1_source
     FROM day_articles a
     LEFT JOIN agent_outputs ag ON ag.id = (
@@ -395,7 +396,7 @@ def _build_obt_parquet(db: Path, day: date, out: Path) -> int:
     records = []
     for r in rows:
         (art_id, title, url, domain, pub_at, fetch_at, symbols, categories,
-         raw_sha, ag_json_str, ag_prov, ag_created, l1_json_str, l1_src) = r
+         raw_sha, ag_json_str, ag_prov, ag_model, ag_created, l1_json_str, l1_src) = r
 
         ag = {}
         if ag_json_str:
@@ -486,6 +487,8 @@ def _build_obt_parquet(db: Path, day: date, out: Path) -> int:
             "contract_version": ag.get("contract_version"),
             "rubric_version": ag.get("rubric_version"),
             "prompt_hash": ag.get("prompt_hash"),
+            "agent_provider": ag_prov,
+            "model_used": ag_model,
         }
         records.append(rec)
 
