@@ -25,6 +25,7 @@ from src.agent.article_contract import (               # noqa: E402,F401
     SENTIMENT_MAP,
     TIME_MAP,
     impacts_from_meta,
+    misassigned_records,
     parse_and_validate,
     read_batch_meta,
     salvage_records,
@@ -438,6 +439,11 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
     by_index = {str(i): r for i, r in parsed.records.items()}
     index_map = mapping.get("index") or {}
     articles = {str(a.get("i")): a for a in (packet.get("a") or [])}
+    # A record filed under the wrong index would publish another article's summary and entities; drop it so
+    # the article counts as missing and goes to the repair batch.
+    misassigned = misassigned_records(by_index, articles)
+    for idx in misassigned:
+        by_index.pop(idx)
 
     L1_OUT_DIR.mkdir(parents=True, exist_ok=True)
     GOLD_OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -459,7 +465,7 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
                 "error": "thiếu meta provenance (agent_provider, model_used)",
                 "expected": len(index_map), "owned": len(index_map), "repaired": 0,
                 "records": 0, "invalid": {}, "counters": {}, "broken": 0,
-                "missing": list(index_map), "l1": 0, "gold": 0, "mentions": 0,
+                "missing": list(index_map), "misassigned": {}, "l1": 0, "gold": 0, "mentions": 0,
                 "gold_skipped": [], "parse_fail_rate": 1.0}
 
     for idx, article_id in index_map.items():
@@ -530,6 +536,7 @@ def process_batch(batch_id: str, out_text: str, packet: dict, mapping: dict,
         "counters": parsed.counters,
         "broken": broken,
         "missing": missing,
+        "misassigned": misassigned,
         "l1": len(l1_rows),
         "gold": len(gold_rows),
         "mentions": len(mention_rows),

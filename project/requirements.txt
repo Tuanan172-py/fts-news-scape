@@ -18,5 +18,6 @@ jsonschema>=4.20.0          # handoff contract validation (work-package + agent-
 openpyxl>=3.1.0             # đọc subscription .xlsx + ghi deliverable .xlsx (US-101)
 pandas>=2.0.0               # xử lý bảng dữ liệu entities & maintenance
 pyarrow>=15.0.0              # engine đọc parquet cho pandas trong build_entities.py
+duckdb>=1.0.0                # query parquet lakehouse trong plugin & test
 pytest>=8.0.0               # AGENTS.md §3 chạy `python -m pytest tests/` sau khi cài file này
 

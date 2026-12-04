@@ -45,10 +45,13 @@ GROUPS_WITHOUT_RESOLVER = frozenset({"PER"})
 _CODE_RE = re.compile(r"^[A-Z0-9]{3}$")
 _FUND_CODE_RE = re.compile(r"^[A-Z0-9]{6,10}$")
 _DISCLOSURE_RE = re.compile(r"^([A-Z0-9]{3})\s*:")
+# Legal-form prefixes on folded text, longest first within each family: the union of the production list
+# and the fpa-toolkit `_strip_legal_form` list (issue #10). The catalog keeps legal names ("Công ty Cổ phần
+# Tập đoàn Hòa Phát") while the press writes "Tập đoàn Hòa Phát", "Hòa Phát" or "Công ty CP WinCommerce".
 _CORP_PREFIX_RE = re.compile(
-    r"^(?:ctcp|cong ty co phan|cong ty tnhh mtv|cong ty tnhh|cong ty|"
-    r"tap doan|tong cong ty|ngan hang tmcp|ngan hang thuong mai co phan|"
-    r"ngan hang|ctck|cong ty chung khoan)\b[\s\-:]*",
+    r"^(?:cong ty co phan|cong ty tnhh mot thanh vien|cong ty tnhh mtv|cong ty tnhh|cong ty cp|"
+    r"cong ty chung khoan|cong ty|cty cp|cty|ctcp|ctck|tnhh mtv|tnhh|tong cong ty|tct|tap doan|"
+    r"ngan hang thuong mai co phan|ngan hang tmcp|nhtmcp|ngan hang)\b[\s\-:]*",
 )
 _CORP_SUFFIX_RE = re.compile(r"[\s\-–]+(?:ctcp|jsc|ltd|plc|inc|corp)$")
 
@@ -165,11 +168,12 @@ class IntentResolver:
         """
         self.reg = registry
         self._by_type_name: dict[str, dict[str, str]] = {}
-        self._by_type_core: dict[str, dict[str, str]] = {}
+        # Every TICKER/UNLISTED_ORG that owns each stripped core name. A core two companies share resolves
+        # to neither, unless they are parent and subsidiary (see `_pick_core_owner`).
+        self._core_owners: dict[str, set[str]] = {}
         for eid, ent in registry.entities.items():
             etype = ent.get("type")
             bucket = self._by_type_name.setdefault(etype, {})
-            core_bucket = self._by_type_core.setdefault(etype, {})
             names = [ent.get("canonical_name") or ""] + list(ent.get("aliases") or [])
             for name in names:
                 key = _fold(name)
@@ -178,7 +182,7 @@ class IntentResolver:
                 if etype in ("TICKER", "UNLISTED_ORG"):
                     core = _strip_corporate_affixes(key)
                     if core:
-                        core_bucket.setdefault(core, eid)
+                        self._core_owners.setdefault(core, set()).add(eid)
 
     def _lookup(self, surface: str, types: tuple[str, ...],
                 *, normalize_corp: bool = False) -> tuple[str | None, str | None]:
@@ -202,26 +206,32 @@ class IntentResolver:
         if normalize_corp:
             core = _strip_corporate_affixes(key)
             if core:
+                owners = {e for e in self._core_owners.get(core, ())
+                          if self.reg.entities[e].get("type") in types}
                 for t in types:
-                    eid = self._by_type_name_or_core(t, core)
-                    if eid:
-                        return eid, t
+                    exact = (self._by_type_name.get(t) or {}).get(core)
+                    if exact:
+                        owners.add(exact)
+                eid = self._pick_core_owner(owners)
+                if eid:
+                    return eid, self.reg.entities[eid].get("type")
         return None, None
 
-    def _by_type_name_or_core(self, etype: str, core: str) -> str | None:
-        """Look up a stripped corporate brand key against exact and stripped indexes.
+    def _pick_core_owner(self, owners: set[str]) -> str | None:
+        """Choose the one entity a stripped core name belongs to, or None when the name is ambiguous.
+
+        A core owned by a parent and its subsidiary (`attributes.parent_entity_id`) resolves to the
+        subsidiary, and `resolve` then adds the parent. Any other shared core resolves to neither.
 
         Args:
-            etype: Candidate entity type.
-            core: Folded brand string with corporate affixes removed.
+            owners: Entity ids whose name or alias strips to the same core.
 
         Returns:
-            Matched `entity_id`, or None.
+            The single owner, or None.
         """
-        return (
-            (self._by_type_name.get(etype) or {}).get(core)
-            or (self._by_type_core.get(etype) or {}).get(core)
-        )
+        parents = {(self.reg.entities[e].get("attributes") or {}).get("parent_entity_id") for e in owners}
+        rest = owners - parents
+        return next(iter(rest)) if len(rest) == 1 else None
 
     @staticmethod
     def _locate_scope(out: ResolvedEntity, title: str,
