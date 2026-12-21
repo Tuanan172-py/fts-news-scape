@@ -2,8 +2,7 @@
 id: US-062
 type: story
 title: Integrate OpenCode free-tier failover and agy v1.6.0 sandbox auth
-status: in_progress
-branch: danh_gia_quy_trinh_tu_hanh
+status: implemented
 lane: normal
 created: 2026-12-21
 updated: 2026-12-21
@@ -18,6 +17,7 @@ evidence:
   - path:project/src/ops/order.py
   - path:project/config/ops.yaml
   - path:docs/knowledge/facts/opencode-free-tier-reasoning-variants-and-agy-v1.md
+  - "wave:W12211443 (100/100 DONE, 0.0% fail, opencode/hy4-flash-free#none, batch 25)"
 verify: "python -m pytest tests/test_opencode_runner.py tests/test_agy_runner.py tests/test_ops_opencode_failover.py tests/test_ops_core.py tests/test_ops_runtime.py -q"
 summary: Promote empirically benchmarked OpenCode free-tier models into ops_daemon 3-provider failover (batch 25) and propagate agy v1.6.0 unified-session markers in worker sandboxes.
 ---
@@ -35,7 +35,7 @@ The operations layer (`ops_daemon`) and `OpencodeRunner` MUST support `opencode`
 - [x] `OpsDaemon` walks the full fallback chain and rebinds `PARKED` waves to the active/fallback provider on retry or auto-resume.
 - [x] `project/config/ops.yaml` sets `wave.runner: opencode`, `wave.batch: 25`, and `wave.opencode_models`.
 - [x] `AgyRunner.build_sandbox_profile()` propagates host `.gemini/antigravity-unified-session` into worker sandboxes.
-- [ ] Production deployment to `C:\src\news-scraper`, daemon restart, `W12171140` cancellation, and live wave verification (`DONE` >= 90% DoD) on OpenCode.
+- [x] Production deployment to `C:\src\news-scraper`, daemon restart, `W12171140` cancellation, and live wave verification (`W12211443`: `100/100 DONE`, `0.0%` failed, delivered `2026-12-18.xlsx`) on OpenCode.
 
 ## Design Notes
 
@@ -48,9 +48,10 @@ The operations layer (`ops_daemon`) and `OpencodeRunner` MUST support `opencode`
 |---|---|---|
 | Unit | `pytest tests/test_opencode_runner.py tests/test_agy_runner.py tests/test_ops_core.py tests/test_ops_runtime.py tests/test_ops_opencode_failover.py tests/test_ops_council_fixes.py tests/test_cli_entrypoints.py -q` | 139 passed |
 | Integration | `pytest tests/test_ops_supervision.py tests/test_ops_manual.py tests/test_ops_present.py tests/test_ops_restart_lock.py tests/test_ops_trace.py -q` + AST linter + phrase scan + `doc lint` | 91 passed, 100% docstring, 0 errors |
-| Platform | Live production wave on `ops_daemon` with `/provider opencode` and `/failover auto` | Pending rollout |
+| Platform | Production `ops_daemon` wave `W12211443` (`2026-12-18`, `opencode`, `batch: 25`, `failover: auto`) | `DONE` 100/100 (0.0% fail), TIC 97%, delivered `2026-12-18.xlsx`; `W12211454` auto-opened |
 
 ## Evidence
 
 - `docs/knowledge/facts/opencode-free-tier-reasoning-variants-and-agy-v1.md`
 - `project/src/agent/opencode_runner.py`, `project/src/agent/agy_runner.py`, `project/src/ops/daemon.py`, `project/src/ops/order.py`, `project/src/ops/breakers.py`, `project/src/ops/commands.py`, `project/src/ops/sentinel.py`, `project/src/ops/wave_flow.py`, `project/config/ops.yaml`
+- Production wave `W12211443`: `100/100` analyzed & ingested (`analyze` 180s + `repair1` 65s + `finish` 58s + `deliver` 34s)
