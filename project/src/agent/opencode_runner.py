@@ -7,7 +7,8 @@ import json
 import os
 import shutil
 import subprocess
-import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from src.agent.article_contract import (
-    build_user_message,
+    EVENT_KIND_CODES,
     request_meta,
     result_meta,
     validate_response,
@@ -28,14 +29,26 @@ force_utf8_stdio()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE_PATH = PROJECT_ROOT / "assets" / "prefix" / "ARTICLE_SYSTEM_CORE.md"
-DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
-FALLBACK_MODELS = [
-    "opencode/minimax-m3.1-flash-free",
-    "opencode/mimo-v2.6-flash-free",
-    "opencode/beam-free",
-    "opencode/nemotron-3.5-lightning-free",
+
+# Empirically benchmarked free-tier OpenCode models (2026-12-21, opencode v2.1.2).
+# Reasoning-heavy models without a `#none` variant exceed batch timeouts on multi-article packets.
+DEFAULT_MODEL = "opencode/hy4-flash-free#none"
+FALLBACK_MODELS: list[str] = [
+    "opencode/muse-ember-1.1-free",
+    "opencode/nemotron-3.5-super-vl-free#none",
+    "opencode/iceman-free",
 ]
-DEFAULT_TIMEOUT_SECONDS = 180
+MODEL_BATCH_CAPS: dict[str, int] = {
+    "opencode/nemotron-3.5-super-vl-free#none": 25,
+    "opencode/iceman-free": 15,
+}
+DEFAULT_TIMEOUT_SECONDS = 300
+STARTUP_STAGGER_SECONDS = 2.5
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_STARTUP_LOCK = threading.Lock()
+_LAST_LAUNCH_MONO = 0.0
+
+_EK_CODES_TEXT = ", ".join(EVENT_KIND_CODES)
 
 INSTRUCTION_GUARD = (
     "\n\n## QUY TẮC BẮT BUỘC:\n"
@@ -44,10 +57,78 @@ INSTRUCTION_GUARD = (
     "- Trả kết quả trực tiếp dưới dạng duy nhất là mảng JSON hợp lệ chứa các bản ghi phân tích.\n"
     "- Mã nhóm thực thể (e) BẮT BUỘC chỉ gồm đúng 1 trong 11 mã chuẩn (3 ký tự): "
     "TIC, COM, PER, FND, IDX, EXC, IND, GEO, THM, AST, INS.\n"
+    "- Mảng luận điểm (k) BẮT BUỘC có từ 1 đến 4 mục ngắn gọn (tối đa 4 mục).\n"
     "- Mảng trích dẫn (c) BẮT BUỘC phải có từ 2 đến 4 chỉ số đoạn văn khác nhau (ví dụ: [0, 1] hoặc [1, 2]), "
     "nằm trong phạm vi mảng p của bài viết đó.\n"
     "- Trường hàm ý (im) BẮT BUỘC có độ dài tối thiểu 40 ký tự phân tích tác động dòng tiền hoặc rủi ro.\n"
+    f"- Nếu có trường loại sự kiện (ek), BẮT BUỘC chọn đúng 1 mã trong: {_EK_CODES_TEXT}.\n"
 )
+
+
+def _classify_cli_error(combined_err: str) -> str:
+    """Classify an OpenCode CLI failure text into a runner status class.
+
+    Args:
+        combined_err: Combined JSON error message and stderr output.
+
+    Returns:
+        One of AUTH, QUOTA, RETRYABLE, TIMEOUT, or FATAL.
+    """
+    low = (combined_err or "").lower()
+    if any(tok in low for tok in (
+        "401", "403", "unauthorized", "unauthenticated", "freetiererror",
+        "please sign in", "login required", "not logged in", "invalid api key",
+    )):
+        return "AUTH"
+    if any(tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit", "rate_limit")):
+        return "QUOTA"
+    if any(tok in low for tok in ("timeout", "timed out")):
+        return "TIMEOUT"
+    if any(tok in low for tok in (
+        "standalone server exited", "socket connection was closed", "connection reset",
+        "connection refused", "econnreset", "502", "503", "504", "bad gateway",
+        "unavailable", "variant unavailable", "model not found", "no-route",
+    )):
+        return "RETRYABLE"
+    return "FATAL"
+
+
+def _is_standalone_boot_race(combined_err: str) -> bool:
+    """Report whether an error came from a concurrent `--standalone` server boot race.
+
+    Args:
+        combined_err: Combined JSON error message and stderr output.
+
+    Returns:
+        True when retrying the same model after a short delay is expected to succeed.
+    """
+    low = (combined_err or "").lower()
+    return "standalone server exited before reporting ready" in low
+
+
+def _load_configured_models() -> list[str]:
+    """Load optional OpenCode model ordering from environment or `config/ops.yaml`.
+
+    Returns:
+        Non-empty ordered list of model identifiers, or empty when no override is configured.
+    """
+    env_models = os.environ.get("OPENCODE_MODELS", "").strip()
+    if env_models:
+        parsed = [m.strip() for m in env_models.split(",") if m.strip()]
+        if parsed:
+            return parsed
+    try:
+        from src.ops.config import load_config
+
+        cfg = load_config()
+        raw = (cfg.get("wave") or {}).get("opencode_models")
+        if isinstance(raw, list):
+            parsed = [str(m).strip() for m in raw if str(m).strip()]
+            if parsed:
+                return parsed
+    except Exception:  # noqa: BLE001 — optional config read must not break runner init
+        pass
+    return []
 
 
 @dataclass
@@ -57,7 +138,7 @@ class OpencodeExecutionResult:
     Attributes:
         ok: Whether the run met the requirements.
         batch_id: Batch identifier.
-        status: Status class (OK, PARTIAL, RETRYABLE, FATAL, TIMEOUT).
+        status: Status class (OK, PARTIAL, QUOTA, AUTH, RETRYABLE, FATAL, TIMEOUT).
         records: Records extracted successfully.
         usage: Token usage information.
         latency_seconds: Run time in seconds.
@@ -102,30 +183,43 @@ class OpencodeRunner:
 
     Attributes:
         model: Primary model identifier.
+        fallback_models: Ordered backup models tried when the primary fails or hits limits.
         timeout_seconds: Maximum time for one call.
         core_text: Canonical system prefix text.
         opencode_bin: Path of the OpenCode binary.
+        stagger_seconds: Minimum spacing between concurrent standalone launches.
     """
 
     def __init__(
         self,
         *,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
+        fallback_models: list[str] | None = None,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         core_text: str | None = None,
         opencode_bin: str | None = None,
+        stagger_seconds: float = STARTUP_STAGGER_SECONDS,
     ):
-        """Initialize the OpencodeRunner with a model and the system prefix.
+        """Initialize the OpencodeRunner with a model cascade and the system prefix.
 
         Args:
-            model: Primary model name to use.
+            model: Primary model name; None uses configured override or DEFAULT_MODEL.
+            fallback_models: Explicit fallback model list; None uses configured or default list.
             timeout_seconds: Maximum time to wait for the response of each batch.
             core_text: Full system prefix text; None loads ARTICLE_SYSTEM_CORE.md.
             opencode_bin: Explicit path of the opencode binary, if any.
+            stagger_seconds: Minimum delay between launching concurrent standalone servers.
         """
-        self.model = model
+        configured = _load_configured_models() if (model is None and fallback_models is None) else []
+        if configured:
+            self.model = configured[0]
+            self.fallback_models = configured[1:]
+        else:
+            self.model = model or DEFAULT_MODEL
+            self.fallback_models = list(FALLBACK_MODELS if fallback_models is None else fallback_models)
         self.timeout_seconds = timeout_seconds
         self.opencode_bin = opencode_bin or resolve_opencode()
+        self.stagger_seconds = max(0.0, float(stagger_seconds))
 
         if core_text is not None:
             self.core_text = core_text
@@ -138,12 +232,37 @@ class OpencodeRunner:
                 '[{"i":"0","e":[["chuỗi","NHÓM"]],"s":"tóm tắt","k":["luận điểm"],"im":"hàm ý >=40 ký tự","sn":"pos|neg|neu","ts":"urg|today|week|month|arch","c":[0,2]}]'
             )
 
+    def _eligible_models(self, n_articles: int) -> list[str]:
+        """Select the ordered model cascade eligible for a batch of size `n_articles`.
+
+        Args:
+            n_articles: Number of articles in the current batch.
+
+        Returns:
+            Deduplicated ordered list of models capable of handling `n_articles`.
+        """
+        ordered = list(dict.fromkeys([self.model, *self.fallback_models]))
+        eligible = [m for m in ordered if MODEL_BATCH_CAPS.get(m, 9999) >= n_articles]
+        return eligible or ordered[:2]
+
+    def _space_launch(self) -> None:
+        """Space concurrent standalone launches to avoid OpenCode server startup races."""
+        global _LAST_LAUNCH_MONO
+        if self.stagger_seconds <= 0:
+            return
+        with _STARTUP_LOCK:
+            now = time.monotonic()
+            wait = self.stagger_seconds - (now - _LAST_LAUNCH_MONO)
+            if wait > 0:
+                time.sleep(wait)
+            _LAST_LAUNCH_MONO = time.monotonic()
+
     def run_batch(
         self,
         batch_id: str,
         task_path: Path,
         out_dir: Path,
-        max_attempts: int = 2,
+        max_attempts: int | None = None,
         force: bool = False,
     ) -> OpencodeExecutionResult:
         """Run one batch and record an `agent` span when the daemon trace context exists.
@@ -152,7 +271,7 @@ class OpencodeRunner:
             batch_id: Batch identifier.
             task_path: Path of the input task.json file.
             out_dir: Directory that receives the output files.
-            max_attempts: Maximum number of attempts on a transient error.
+            max_attempts: Maximum number of model attempts; None walks the full eligible cascade.
             force: Rerun even if the batch already has an output.
 
         Returns:
@@ -163,7 +282,7 @@ class OpencodeRunner:
         parent = os.environ.get(tracing.ENV_PARENT)
         with tracing.span(f"lô {batch_id}", "agent", "article-processor",
                           span_id=f"{parent}/{batch_id}" if parent else None,
-                          batch=batch_id, model=self.model, entrypoint="opencode run",
+                          batch=batch_id, model=self.model, entrypoint="opencode run --standalone",
                           input_ref=str(task_path)) as sp:
             res = self._run_batch_impl(batch_id, task_path, out_dir, max_attempts, force)
             sp.set(runner_status=res.status, items=len(res.records), usage=res.usage,
@@ -184,7 +303,7 @@ class OpencodeRunner:
         batch_id: str,
         task_path: Path,
         out_dir: Path,
-        max_attempts: int = 2,
+        max_attempts: int | None = None,
         force: bool = False,
     ) -> OpencodeExecutionResult:
         """Analyze one article batch through the OpenCode CLI and write the results to disk.
@@ -193,7 +312,7 @@ class OpencodeRunner:
             batch_id: Batch identifier.
             task_path: Path of the input packet file (.task.json).
             out_dir: Directory that receives the output files.
-            max_attempts: Maximum number of attempts on a recoverable error.
+            max_attempts: Maximum number of model attempts; None uses the full eligible cascade.
             force: Rerun even if the batch already has an output.
 
         Returns:
@@ -251,149 +370,155 @@ class OpencodeRunner:
         prompt_payload = (
             f"{self.core_text}{INSTRUCTION_GUARD}\n\n"
             f"## DỮ LIỆU ĐẦU VÀO:\n{task_content}\n\n"
-            "CHỈ TRẢ VỀ DUY NHẤT MẢNG JSON HỢP LỆ THEO CHUẨN V2-LEAN:"
+            "CHỈ TRẢ VỀ DUY NHẤT MẢNG JSON HỢP LỆ THEO CHUẨN V2-LEAN:\n"
         )
 
-        models_to_try = [self.model] + [m for m in FALLBACK_MODELS if m != self.model]
+        models_to_try = self._eligible_models(n_expected)
+        if max_attempts is not None:
+            models_to_try = models_to_try[: max(1, int(max_attempts))]
+
         last_error = ""
         valid_recs: list[dict[str, Any]] = []
         domain_errors: list[str] = []
         contract_meta: dict[str, Any] = {}
         usage_data: dict[str, int] = {}
         model_used = self.model
+        failure_classes: list[str] = []
 
-        for attempt in range(max_attempts):
-            model_index = min(attempt, len(models_to_try) - 1)
-            current_model = models_to_try[model_index]
+        for idx, current_model in enumerate(models_to_try):
             model_used = current_model
+            boot_retries = 0
 
-            cmd = [
-                self.opencode_bin,
-                "run",
-                "--format", "json",
-                "-m", current_model,
-            ]
-
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    input=prompt_payload,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.timeout_seconds,
-                )
-            except subprocess.TimeoutExpired:
-                last_error = f"Quá thời gian thực thi {self.timeout_seconds}s với mô hình {current_model}"
-                if attempt < max_attempts - 1:
-                    time.sleep(3)
-                    continue
-                return OpencodeExecutionResult(
-                    ok=False,
-                    batch_id=batch_id,
-                    status="TIMEOUT",
-                    latency_seconds=time.time() - t0,
-                    error_message=last_error,
-                )
-            except Exception as exc:
-                last_error = f"Lỗi gọi tiến trình opencode: {exc}"
-                if attempt < max_attempts - 1:
-                    time.sleep(2)
-                    continue
-                return OpencodeExecutionResult(
-                    ok=False,
-                    batch_id=batch_id,
-                    status="FATAL",
-                    latency_seconds=time.time() - t0,
-                    error_message=last_error,
-                )
-
-            stdout_text = proc.stdout or ""
-            stderr_text = proc.stderr or ""
-            return_code = proc.returncode
-
-            # Parse the NDJSON stream.
-            extracted_text = ""
-            error_msg = ""
-
-            for line in stdout_text.splitlines():
-                line_str = line.strip()
-                if not line_str.startswith("{"):
-                    continue
+            while True:
+                work_dir = Path(tempfile.mkdtemp(prefix=f"oc_{batch_id}_"))
                 try:
-                    ev = json.loads(line_str)
-                    ev_type = ev.get("type")
-                    if ev_type == "text":
-                        part = ev.get("part", {})
-                        extracted_text += part.get("text", "")
-                    elif ev_type == "step_finish":
-                        part = ev.get("part", {})
-                        tokens_info = part.get("tokens", {})
-                        if tokens_info:
-                            usage_data = {
-                                "prompt_tokens": tokens_info.get("input", 0),
-                                "completion_tokens": tokens_info.get("output", 0),
-                                "total_tokens": tokens_info.get("total", 0),
-                            }
-                    elif ev_type == "error":
-                        err_data = ev.get("error", {})
-                        error_msg = err_data.get("data", {}).get("message") or err_data.get("message") or str(err_data)
-                except json.JSONDecodeError:
-                    continue
-
-            if return_code != 0 or error_msg:
-                combined_err = f"{error_msg} {stderr_text}".strip()
-                last_error = f"Mô hình {current_model} trả lỗi (code {return_code}): {combined_err[:200]}"
-                err_lower = combined_err.lower()
-                is_rate_limit = "429" in err_lower or "quota" in err_lower or "rate" in err_lower
-                if is_rate_limit and attempt < max_attempts - 1:
-                    time.sleep(15)
-                    continue
-                if attempt < max_attempts - 1:
-                    time.sleep(3)
-                    continue
-
-            # Strip the Markdown code block, if present.
-            if extracted_text:
-                cleaned_text = extracted_text.strip()
-                if cleaned_text.startswith("```"):
-                    lines = cleaned_text.splitlines()
-                    if lines[0].startswith("```"):
-                        lines = lines[1:]
-                    if lines and lines[-1].startswith("```"):
-                        lines = lines[:-1]
-                    cleaned_text = "\n".join(lines).strip()
-
-                parsed = validate_response(cleaned_text, packet_items)
-                valid_recs = list(parsed.records.values())
-                contract_meta = result_meta(parsed)
-                domain_errors = contract_meta.get("domain_errors", [])
-
-                if valid_recs:
+                    self._space_launch()
+                    cmd = [
+                        self.opencode_bin,
+                        "run",
+                        "--standalone",
+                        "--format",
+                        "json",
+                        "-m",
+                        current_model,
+                    ]
+                    run_kwargs: dict[str, Any] = {
+                        "input": prompt_payload,
+                        "capture_output": True,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                        "cwd": str(work_dir),
+                        "timeout": self.timeout_seconds,
+                    }
+                    if os.name == "nt" and _CREATE_NO_WINDOW:
+                        run_kwargs["creationflags"] = _CREATE_NO_WINDOW
+                    proc = subprocess.run(cmd, **run_kwargs)
+                except subprocess.TimeoutExpired:
+                    last_error = f"Quá thời gian thực thi {self.timeout_seconds}s với mô hình {current_model}"
+                    failure_classes.append("TIMEOUT")
                     break
-                else:
+                except Exception as exc:
+                    last_error = f"Lỗi gọi tiến trình opencode: {exc}"
+                    failure_classes.append("FATAL")
+                    break
+                finally:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+
+                stdout_text = proc.stdout or ""
+                stderr_text = proc.stderr or ""
+                return_code = proc.returncode
+
+                extracted_text = ""
+                error_msg = ""
+                for line in stdout_text.splitlines():
+                    line_str = line.strip()
+                    if not line_str.startswith("{"):
+                        continue
+                    try:
+                        ev = json.loads(line_str)
+                        ev_type = ev.get("type")
+                        if ev_type == "text":
+                            part = ev.get("part", {})
+                            extracted_text += part.get("text", "")
+                        elif ev_type == "step_finish":
+                            part = ev.get("part", {})
+                            tokens_info = part.get("tokens", {})
+                            if tokens_info:
+                                usage_data = {
+                                    "prompt_tokens": tokens_info.get("input", 0),
+                                    "completion_tokens": tokens_info.get("output", 0),
+                                    "total_tokens": tokens_info.get("total", 0),
+                                }
+                        elif ev_type == "error":
+                            err_data = ev.get("error", {})
+                            error_msg = (
+                                (err_data.get("data") or {}).get("message")
+                                or err_data.get("message")
+                                or str(err_data)
+                            )
+                    except json.JSONDecodeError:
+                        continue
+
+                if return_code != 0 or error_msg:
+                    combined_err = f"{error_msg} {stderr_text}".strip()
+                    if _is_standalone_boot_race(combined_err) and boot_retries < 1:
+                        boot_retries += 1
+                        time.sleep(2.0)
+                        continue
+                    err_cls = _classify_cli_error(combined_err)
+                    failure_classes.append(err_cls)
+                    last_error = f"Mô hình {current_model} trả lỗi (code {return_code}): {combined_err[:200]}"
+                    if err_cls == "QUOTA" and idx < len(models_to_try) - 1:
+                        time.sleep(2.0)
+                    break
+
+                if extracted_text:
+                    cleaned_text = extracted_text.strip()
+                    if cleaned_text.startswith("```"):
+                        lines = cleaned_text.splitlines()
+                        if lines and lines[0].startswith("```"):
+                            lines = lines[1:]
+                        if lines and lines[-1].startswith("```"):
+                            lines = lines[:-1]
+                        cleaned_text = "\n".join(lines).strip()
+
+                    parsed = validate_response(cleaned_text, packet_items)
+                    valid_recs = list(parsed.records.values())
+                    contract_meta = result_meta(parsed)
+                    domain_errors = contract_meta.get("domain_errors", [])
+
+                    if valid_recs:
+                        break
                     domain_err_str = "; ".join(domain_errors) if domain_errors else ""
                     last_error = f"Bản ghi không đạt hợp đồng: {domain_err_str}".strip()
-            else:
-                last_error = f"Mô hình không trả về nội dung text. Stderr: {stderr_text[:150]}"
+                    failure_classes.append("FATAL")
+                    break
 
-            if attempt < max_attempts - 1:
-                time.sleep(2)
+                last_error = f"Mô hình {current_model} không trả về nội dung text. Stderr: {stderr_text[:150]}"
+                failure_classes.append("RETRYABLE")
+                break
+
+            if valid_recs:
+                break
 
         latency = round(time.time() - t0, 2)
         n_valid = len(valid_recs)
 
         if n_valid == 0:
+            fail_status = "FATAL"
+            for candidate in ("AUTH", "QUOTA", "RETRYABLE", "TIMEOUT", "FATAL"):
+                if candidate in failure_classes:
+                    fail_status = candidate
+                    break
             return OpencodeExecutionResult(
                 ok=False,
                 batch_id=batch_id,
-                status="FATAL",
+                status=fail_status,
                 latency_seconds=latency,
                 error_message=last_error or "Không trích xuất được bản ghi hợp lệ nào sau các lần thử",
             )
 
-        # Write the output and meta files.
         safe_atomic_write(out_file, json.dumps(valid_recs, ensure_ascii=False, indent=1))
 
         if not usage_data:
@@ -459,7 +584,7 @@ class OpencodeRunner:
                 if not task_file_str:
                     task_file_str = str(paths.article_packets_dir() / f"{bid}.task.json")
                 tpath = paths.resolve_data_path(task_file_str)
-                future = executor.submit(self.run_batch, bid, tpath, out_dir, 2, force)
+                future = executor.submit(self.run_batch, bid, tpath, out_dir, None, force)
                 future_to_batch[future] = bid
 
             for future in concurrent.futures.as_completed(future_to_batch):

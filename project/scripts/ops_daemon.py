@@ -337,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     o = sub.add_parser("order", help="Tạo hoặc sửa mandate")
     o.add_argument("--level", choices=["L0", "L1"])
     o.add_argument("--days", type=int)
-    o.add_argument("--provider", choices=["agy", "openrouter"])
+    o.add_argument("--provider", choices=["agy", "opencode", "openrouter"])
     o.add_argument("--failover", choices=["never", "ask", "auto"])
     t = sub.add_parser("telegram", help="Cấu hình bot Telegram")
     t.add_argument("--token")

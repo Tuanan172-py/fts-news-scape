@@ -716,10 +716,10 @@ class WaveSteps:
 
 # Impact and required action per failure class when a breaker opens.
 BREAKER_ACTION = {
-    br.AUTH: ("đợt dừng cho tới khi đăng nhập lại, bài vẫn được giữ chỗ",
-              "mở terminal, đăng nhập lại agy rồi bấm Reset"),
+    br.AUTH: ("đợt dừng cho tới khi đăng nhập lại hoặc chuyển provider, bài vẫn được giữ chỗ",
+              "đăng nhập lại rồi bấm Reset, hoặc chuyển bằng /provider opencode"),
     br.QUOTA: ("đợt tạm dừng tới giờ mở lại hạn mức",
-               "chờ tự thử lại, hoặc chuyển provider bằng /provider openrouter"),
+               "chờ tự thử lại, hoặc chuyển provider bằng /provider opencode"),
     br.NETWORK: ("đợt tạm dừng, daemon tự thử lại", "kiểm kết nối mạng"),
     br.TIMEOUT: ("đợt tạm dừng, daemon tự thử lại", "kiểm provider có đang chậm không"),
     br.EMPTY: ("đợt tạm dừng, daemon tự thử lại", "bấm Chẩn đoán để xem đầu ra rỗng"),
@@ -757,7 +757,7 @@ def breaker_alert_text(provider: str, st: br.BreakerState, detail: str) -> str:
         Event text.
     """
     head = {
-        br.AUTH: f"{provider} mất phiên đăng nhập. Mở terminal và đăng nhập lại agy, "
+        br.AUTH: f"{provider} mất phiên đăng nhập. Mở terminal và đăng nhập lại {provider}, "
                  f"rồi bấm Reset.",
         br.QUOTA: f"{provider} hết hạn mức (429). Tự thử lại lúc {st.reopen_at}.",
         br.NETWORK: f"Mất kết nối tới {provider}. Tự thử lại lúc {st.reopen_at}.",

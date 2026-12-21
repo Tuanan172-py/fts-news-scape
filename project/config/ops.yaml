@@ -16,10 +16,15 @@ sensor:
     pick_every_seconds: 120      # khoảng tối thiểu giữa hai lần chọn ngày tồn đọng
 
 wave:
-  runner: agy
+  runner: opencode
   limit: 100
-  batch: 50
+  batch: 25
   concurrency: 2
+  opencode_models:
+    - opencode/hy4-flash-free#none
+    - opencode/muse-ember-1.1-free
+    - opencode/nemotron-3.5-super-vl-free#none
+    - opencode/iceman-free
   max_repair_rounds: 2
   max_attempts_per_article: 2    # bài đã vào đủ số đợt này mà vẫn chưa qua DoD thì không tự thử lại
   cooldown_minutes: 30           # nghỉ sau đợt hỏng không do provider; /run bỏ qua

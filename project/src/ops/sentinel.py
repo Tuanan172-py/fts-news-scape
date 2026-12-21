@@ -20,11 +20,11 @@ SENTINEL_TIMEOUT_S = 240
 # The only commands sentinel may propose; `<wave>` and `<provider>` are placeholders.
 WHITELIST = (
     "/retry <wave>", "/resume", "/pause", "/run", "/reset <provider>",
-    "/provider openrouter", "/provider agy", "/capture restart", "none",
+    "/provider opencode", "/provider openrouter", "/provider agy", "/capture restart", "none",
 )
 _ALLOWED = re.compile(
-    r"^(/retry W[\w-]+|/resume|/pause|/run|/reset (agy|openrouter)|"
-    r"/provider (agy|openrouter)|/capture restart|none)$")
+    r"^(/retry W[\w-]+|/resume|/pause|/run|/reset (agy|opencode|openrouter)|"
+    r"/provider (agy|opencode|openrouter)|/capture restart|none)$")
 
 PERSONA = """Bạn là ops-sentinel, trực ban vận hành của pipeline tin tức News-Scape.
 
@@ -33,13 +33,13 @@ phân tích bài báo, rồi chẩn đoán nguyên nhân và đề xuất đúng
 
 Bối cảnh hệ thống:
 - Daemon Python điều phối đợt: preflight → prepare → analyze/repair → finish (nạp DB).
-- Runner agy gọi mô hình một lượt cho mỗi lô; OpenRouter là provider dự phòng.
+- Runner chính có thể là agy, opencode hoặc openrouter (xếp hạng ADR-0026: agy → opencode → openrouter).
 - Breaker theo provider: AUTH (mất đăng nhập), QUOTA (429), NETWORK, TIMEOUT, EMPTY.
 - Cổng `--finish` đòi độ phủ ≥ 90% ở cả hai lớp nhận diện và nội dung.
 
 Lệnh được phép đề xuất (chọn đúng một, giữ nguyên cú pháp):
-/retry <mã đợt> · /resume · /pause · /run · /reset agy · /reset openrouter ·
-/provider openrouter · /provider agy · /capture restart · none
+/retry <mã đợt> · /resume · /pause · /run · /reset agy · /reset opencode · /reset openrouter ·
+/provider opencode · /provider openrouter · /provider agy · /capture restart · none
 
 Không được tự thi hành gì; không bịa dữ kiện ngoài trích đoạn. Thiếu dữ kiện thì nói rõ
 và đề xuất none."""
@@ -190,8 +190,85 @@ def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
     return response
 
 
+def call_opencode(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
+    """Call OpenCode CLI in an isolated empty directory as sentinel fallback.
+
+    Args:
+        prompt: Operations context.
+        timeout_s: Time limit.
+
+    Returns:
+        Response text of the model.
+
+    Raises:
+        RuntimeError: If OpenCode fails, times out or returns an empty response.
+    """
+    import shutil
+    import tempfile
+
+    from src.agent.opencode_runner import DEFAULT_MODEL, resolve_opencode
+
+    work = Path(tempfile.mkdtemp(prefix="oc_sentinel_"))
+    payload = f"{PERSONA}{GUARD}\n\n## NGỮ CẢNH VẬN HÀNH:\n{prompt}\n"
+    try:
+        cmd = [resolve_opencode(), "run", "--standalone", "--format", "json", "-m", DEFAULT_MODEL]
+        proc = subprocess.run(
+            cmd,
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(work),
+            timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"opencode quá hạn {timeout_s}s") from exc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"opencode thoát {proc.returncode}: {(proc.stderr or '')[:300]}")
+    response = ""
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "text":
+            response += (ev.get("part") or {}).get("text", "")
+    if not response.strip():
+        raise RuntimeError("opencode trả về rỗng")
+    return response
+
+
+def call_sentinel(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
+    """Call sentinel via agy first and fall back to OpenCode when agy fails.
+
+    Args:
+        prompt: Operations context.
+        timeout_s: Time limit per provider attempt.
+
+    Returns:
+        Response text of the model.
+
+    Raises:
+        RuntimeError: If both agy and OpenCode fail.
+    """
+    try:
+        return call_agy(prompt, timeout_s=timeout_s)
+    except Exception as agy_exc:  # noqa: BLE001 — fallback to OpenCode on any agy failure
+        try:
+            return call_opencode(prompt, timeout_s=timeout_s)
+        except Exception as oc_exc:  # noqa: BLE001
+            raise RuntimeError(f"agy lỗi ({agy_exc}); opencode lỗi ({oc_exc})") from oc_exc
+
+
 def diagnose(store: OpsStore, breakers: Breakers, log_dir: Path, wave_id: str | None, *,
-             call: Callable[[str], str] = call_agy) -> Diagnosis:
+             call: Callable[[str], str] = call_sentinel) -> Diagnosis:
     """Diagnose and record the result as an event; execute nothing.
 
     Args:

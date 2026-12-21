@@ -522,8 +522,16 @@ class OpsDaemon:
             if level == "L0":
                 # Automatic retry also spends tokens: without a standing order, do nothing.
                 break
-            allowed, _ = self.breakers.allow(w["provider"] or "agy")
-            if allowed:
+            orig_provider = w["provider"] or order.provider
+            resume_provider: str | None = None
+            allowed, _ = self.breakers.allow(orig_provider)
+            if orig_provider != order.provider and self.breakers.allow(order.provider)[0]:
+                resume_provider = order.provider
+            elif allowed:
+                resume_provider = orig_provider
+            elif order.failover == "auto":
+                resume_provider = self._pick_fallback_provider(orig_provider, preferred=order.provider)
+            if resume_provider:
                 blocked = repair_cap_reason(self.store, self.cfg, w["wave_id"])
                 if blocked:
                     self.store.upsert_wave(w["wave_id"], resume_on_breaker=0)
@@ -542,9 +550,17 @@ class OpsDaemon:
                         buttons=[[("Huỷ đợt", f"/cancel {w['wave_id']}"), ("Trạng thái", "/status")]],
                     )
                     continue
-                self.store.emit("wave.auto_resume", f"{w['wave_id']}: provider hồi phục, "
-                                f"chạy tiếp", wave_id=w["wave_id"])
-                self._retry_wave_locked(w["wave_id"])
+                if resume_provider != orig_provider:
+                    self.store.emit(
+                        "provider.failover",
+                        f"{w['wave_id']}: chuyển đợt tạm dừng từ {orig_provider} → {resume_provider}",
+                        level="warn",
+                        wave_id=w["wave_id"],
+                    )
+                else:
+                    self.store.emit("wave.auto_resume", f"{w['wave_id']}: provider hồi phục, "
+                                    f"chạy tiếp", wave_id=w["wave_id"])
+                self._retry_wave_locked(w["wave_id"], provider_override=resume_provider)
                 return
         target = reading.target_date
         if not fire:
@@ -557,12 +573,13 @@ class OpsDaemon:
         provider = order.provider
         allowed, st = self.breakers.allow(provider)
         if not allowed:
-            other = next(p for p in PROVIDERS if p != provider)
-            if order.failover == "auto" and self.breakers.allow(other)[0]:
-                self.store.emit("provider.failover", f"{provider} OPEN → chuyển {other}",
+            healthy_other = self._pick_fallback_provider(provider)
+            if order.failover == "auto" and healthy_other:
+                self.store.emit("provider.failover", f"{provider} OPEN → chuyển {healthy_other}",
                                 level="warn")
-                provider = other
+                provider = healthy_other
             else:
+                other = healthy_other or next(p for p in PROVIDERS if p != provider)
                 if order.failover == "ask":
                     self.store.alert("warn", alert_card(
                         "warn", f"Đủ điều kiện mở đợt nhưng {provider} đang mở ({st.reason})",
@@ -665,7 +682,33 @@ class OpsDaemon:
                 self._wave_lock.release()
         return "Sensor đang bận, thử lại sau ít giây."
 
-    def _retry_wave_locked(self, wave_id: str) -> str:
+    def _pick_fallback_provider(
+        self,
+        failed_provider: str,
+        *,
+        preferred: str | None = None,
+    ) -> str | None:
+        """Select the highest-ranked healthy provider distinct from `failed_provider`.
+
+        Args:
+            failed_provider: Provider whose breaker is currently open.
+            preferred: Optional preferred provider checked before the remaining ranked order.
+
+        Returns:
+            First provider whose breaker allows calls, or None when all backups are open.
+        """
+        candidates: list[str] = []
+        if preferred and preferred != failed_provider and preferred in PROVIDERS:
+            candidates.append(preferred)
+        for prov in PROVIDERS:
+            if prov != failed_provider and prov not in candidates:
+                candidates.append(prov)
+        for prov in candidates:
+            if self.breakers.allow(prov)[0]:
+                return prov
+        return None
+
+    def _retry_wave_locked(self, wave_id: str, *, provider_override: str | None = None) -> str:
         from src.ops import dbos_flow
 
         w = self.store.wave(wave_id)
@@ -687,15 +730,26 @@ class OpsDaemon:
         # Only a human can reach this function when the standing order is L0 (the sensor does
         # not retry at L0), so the retry is an explicit human decision.
         level = "L1"
+        orig_provider = w["provider"] or order.provider
+        if provider_override:
+            target_provider = provider_override
+        elif orig_provider != order.provider and self.breakers.allow(order.provider)[0]:
+            target_provider = order.provider
+        elif not self.breakers.allow(orig_provider)[0] and order.failover == "auto":
+            target_provider = self._pick_fallback_provider(orig_provider, preferred=order.provider) or orig_provider
+        else:
+            target_provider = orig_provider
         spec = WaveSpec(wave_id, w["target_date"], "retry", level,
-                        w["provider"] or order.provider, attempt, order.digest())
+                        target_provider, attempt, order.digest())
         self.store.set_state(f"cancel:{wave_id}", None)
         self.store.upsert_wave(wave_id, status="SENSED", attempt=attempt,
+                               provider=target_provider,
                                workflow_id=spec.workflow_id, reason=None, finished_at=None,
                                resume_on_breaker=0)
-        self.store.emit("wave.retry", f"{wave_id}: chạy lại lần {attempt}", wave_id=wave_id)
+        self.store.emit("wave.retry", f"{wave_id}: chạy lại lần {attempt} ({target_provider})",
+                        wave_id=wave_id)
         dbos_flow.start_wave(spec)
-        return f"Đã chạy lại {wave_id} (lần {attempt})."
+        return f"Đã chạy lại {wave_id} (lần {attempt}, {target_provider})."
 
     def diagnose_async(self, wave_id: str | None) -> str:
         """Run ops-sentinel on a background thread and deliver the result through the outbox.

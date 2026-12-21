@@ -362,6 +362,14 @@ def build_sandbox_profile(
     }
     hooks_path.write_text(json.dumps(hooks_data, indent=2), encoding="utf-8")
 
+    # Propagate the agy v1.6+ unified-session marker so isolated workers read the
+    # shared Windows Credential Manager entry `gemini:antigravity-unified`.
+    host_unified_marker = Path.home() / ".gemini" / "antigravity-unified-session"
+    if host_unified_marker.exists():
+        sandbox_marker = profile_dir / ".gemini" / "antigravity-unified-session"
+        sandbox_marker.parent.mkdir(parents=True, exist_ok=True)
+        sandbox_marker.write_bytes(host_unified_marker.read_bytes())
+
     return {
         "agent": agent_path,
         "settings": settings_path,

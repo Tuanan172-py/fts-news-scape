@@ -36,7 +36,7 @@ Xem
 Mandate và provider (cần bấm xác nhận khi nâng quyền)
 /level L0|L1 [số bài] — L0 chỉ báo; L1 tự chạy trọn đợt tới nạp DB, trần số bài mỗi đợt
 /order extend <ngày> — gia hạn mandate tay (mandate cũng tự gia hạn khi hệ thống khoẻ)
-/provider agy|openrouter, /failover never|ask|auto
+/provider agy|opencode|openrouter, /failover never|ask|auto
 /reset <provider> — đóng breaker sau khi đã sửa nguyên nhân
 
 Chẩn đoán và cải tiến
@@ -329,7 +329,7 @@ def _dispatch(cmd: str, args: list[str], ctl: Controller) -> Reply:
         return Reply(f"Mandate {order.level} gia hạn tới {fmt_date(order.valid_until)}.")
     if cmd == "/provider":
         if not args or args[0] not in PROVIDERS:
-            return Reply("Dùng: /provider agy|openrouter")
+            return Reply(f"Dùng: /provider {'|'.join(PROVIDERS)}")
         order = load_order(paths.standing_order)
         order.provider = args[0]
         order.created_by = "human:provider"
@@ -345,7 +345,7 @@ def _dispatch(cmd: str, args: list[str], ctl: Controller) -> Reply:
         return Reply(f"Chính sách chuyển provider: {order.failover}.")
     if cmd == "/reset":
         if not args or args[0] not in PROVIDERS:
-            return Reply("Dùng: /reset agy|openrouter")
+            return Reply(f"Dùng: /reset {'|'.join(PROVIDERS)}")
         ctl.breakers.reset(args[0])
         store.emit("breaker.reset", f"{args[0]}: người vận hành đóng breaker", actor="human")
         return Reply(f"Đã đóng breaker {args[0]}. Đợt PARKED do provider sẽ tự chạy lại.")

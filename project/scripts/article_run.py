@@ -695,7 +695,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     elif runner_type == "opencode":
         from src.agent.opencode_runner import OpencodeRunner
         runner = OpencodeRunner()
-        title = "OPENCODE RUNNER (opencode/deepseek-v4.1-flash-free)"
+        title = f"OPENCODE RUNNER ({runner.model})"
     else:
         print(f"❌ --analyze chỉ chạy với --runner agy, openrouter hoặc opencode, nhận '{runner_type}'. "
               "Runner dsh chạy qua chương trình điều phối wave_<mã>.conductor.ts.")
@@ -1088,7 +1088,7 @@ def main(argv=None) -> int:
                     help="Tỷ lệ bài tối thiểu của đợt phải vào DB ở mỗi lớp")
     ap.add_argument("--runner", choices=["dsh", "agy", "openrouter", "opencode"], default="dsh",
                     help="Runner nhận thức: 'dsh' (DeepSeek Flash), 'agy' (Gemini 4 Hydrogen Low), "
-                         "'openrouter' (stealth/space-bunny-alpha), hoặc 'opencode' (opencode/deepseek-v4.1-flash-free)")
+                         "'openrouter' (stealth/space-bunny-alpha), hoặc 'opencode' (opencode/hy4-flash-free#none)")
     ap.add_argument("--exclude-file",
                     help="Tệp định danh bài không được đóng gói (ops_daemon giữ chỗ)")
     ap.add_argument("--analyze", action="store_true",

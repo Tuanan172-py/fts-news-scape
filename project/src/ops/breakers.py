@@ -18,8 +18,8 @@ PROVIDER_CLASSES = (AUTH, QUOTA, NETWORK, TIMEOUT, EMPTY)
 
 _PATTERNS: list[tuple[str, re.Pattern]] = [
     (AUTH, re.compile(r"\b40[13]\b|unauthenticated|unauthori[sz]ed|permission[_ ]denied|"
-                      r"not logged in|login required|please log ?in|re-?authenticate|"
-                      r"authentication required|visit the url to log ?in|"
+                      r"not logged in|login required|please log ?in|please sign ?in|re-?authenticate|"
+                      r"authentication required|visit the url to log ?in|freetiererror|"
                       r"invalid[_ ]credentials|token (?:has )?expired|đăng nhập", re.I)),
     (QUOTA, re.compile(r"\b429\b|resource[_ ]exhausted|quota|rate[_ ]?limit|hạn mức", re.I)),
     (NETWORK, re.compile(r"getaddrinfo|name resolution|connection (?:reset|refused|aborted|error)|"
@@ -33,7 +33,7 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
 
 # Batch status printed by the runner, mapped to the breaker failure class.
 RUNNER_STATUS_MAP = {
-    "OK": OK, "PARTIAL": OK, "QUOTA": QUOTA, "TIMEOUT": TIMEOUT, "RETRYABLE": NETWORK,
+    "OK": OK, "PARTIAL": OK, "AUTH": AUTH, "QUOTA": QUOTA, "TIMEOUT": TIMEOUT, "RETRYABLE": NETWORK,
     "SOFT_FAIL": EMPTY, "VIOLATION": FATAL,
 }
 

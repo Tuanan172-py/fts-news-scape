@@ -15,7 +15,7 @@ LEVELS = ("L0", "L1")
 DEFAULT_MAX_LIMIT = 100
 MAX_LIMIT_CEILING = 500
 FAILOVER_VALUES = ("never", "ask", "auto")
-PROVIDERS = ("agy", "openrouter")
+PROVIDERS = ("agy", "opencode", "openrouter")
 
 
 @dataclass
