@@ -155,6 +155,7 @@ any governed document; open a body only when its summary is relevant.
 | [FACT-lakehouse-symbols-column-is-sparse-filter-tickers-by](knowledge/facts/lakehouse-symbols-column-is-sparse-filter-tickers-by.md) | active | Lakehouse symbols column is sparse, filter tickers by entities | The OBT symbols column covers about 8% of articles and disagrees with entities, so plugin lenses select tickers through the article_entities view that unions both columns. |
 | [FACT-llm-owns-semantic-work](knowledge/facts/llm-owns-semantic-work.md) | active | LLM owns all semantic work | The LLM alone recognizes entities and summarizes; code only does mechanical work such as catalog lookup, packing, schema expansion and token measurement. |
 | [FACT-llm-runtimes-are-interchangeable](knowledge/facts/llm-runtimes-are-interchangeable.md) | active | LLM runtimes are interchangeable options | DSH, agy, opencode and OpenRouter are optional LLM runtimes for Article Lane tasks, ranked agy, opencode run, OpenRouter; none is retired and Claude is never a replacement runtime. |
+| [FACT-monorepo-one-way-sync-and-server-branch-isolation](knowledge/facts/monorepo-one-way-sync-and-server-branch-isolation.md) | active | Monorepo one-way sync and server branch isolation | Production server branch dev/us038 feeds import/clean-* and main one-way for fpa-toolkit monorepo sync; features targeting the server must branch linearly from dev/us038 without merging main or m3/v3-readiness prematurely. |
 | [FACT-onedrive-sync-quota-limits-per-minute-probe-churn](knowledge/facts/onedrive-sync-quota-limits-per-minute-probe-churn.md) | active | OneDrive sync quota limits, per-minute probe churn, and CloudFiles shortcut safety | Syncing multi-GB SQLite review DBs exhausts SharePoint quota (ItemCannotFitInQuota), 60-second .probe writes wake OneDrive every minute, and AddToOneDrive shortcuts use CloudFiles reparse tag 0x9000601a. |
 | [FACT-opencode-free-tier-reasoning-variants-and-agy-v1](knowledge/facts/opencode-free-tier-reasoning-variants-and-agy-v1.md) | active | OpenCode free-tier reasoning variants and agy v1.6.0 unified-session marker | OpenCode free-tier models enable reasoning by default and require `#none` plus staggered `--standalone` runs in empty cwds; agy v1.6.0 requires `.gemini/antigravity-unified-session` in sandboxed worker profiles. |
 | [FACT-opencode-install-layout](knowledge/facts/opencode-install-layout.md) | active | opencode install layout on the operator machine | The first opencode on the user PATH is a hand-copied binary that npm does not update; FreeTierError means an old client; opencode2 is a third-party fork. |
@@ -174,6 +175,12 @@ any governed document; open a body only when its summary is relevant.
 |---|---|---|---|
 | [RUN-W1001NEMO01](runs/W1001NEMO01.md) | closed | Backlog wave W1001NEMO01 on OpenRouter Nemotron 3 Ultra free | W1001NEMO01 analysed 500 backlog articles on OpenRouter Nemotron 3 Ultra free in about 56 minutes with two repair rounds, 0 failures, 100% L1 and 99.4% content coverage. |
 | [RUN-W1001OPC01](runs/W1001OPC01.md) | closed | Backlog wave W1001OPC01 on OpenCode native with Muse Spark | W1001OPC01 analysed 500 backlog articles from before 2026-10-01 on OpenCode native with Muse Spark 1.3 in about 48 minutes, with 0 failures and 100% coverage on both layers. |
+
+## runbook
+
+| ID | Status | Title | Summary |
+|---|---|---|---|
+| [RB-server-integration-for-us-063-with-monorepo-branch](../project/docs/operations/server-integration-for-us-063-with-monorepo-branch.md) | active | Server integration for US-063 with monorepo branch isolation | Execute a zero-conflict fast-forward deployment of US-063 onto the production server branch dev/us038 without touching active fpa-toolkit monorepo integration branches. |
 
 ## skill
 

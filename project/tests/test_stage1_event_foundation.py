@@ -229,8 +229,8 @@ def test_agy_runner_pools_profile_slots_and_preserves_violation(tmp_path: Path) 
         seen_profiles.append(env["USERPROFILE"])
         return SimpleNamespace(stdout=good_stdout, stderr="", returncode=0)
 
-    r1 = runner.run_batch("batch_1", task_file, tmp_path / "out1", core_text="PREFIX", contract="v2", mock_subprocess=_mock_ok)
-    r2 = runner.run_batch("batch_2", task_file, tmp_path / "out2", core_text="PREFIX", contract="v2", mock_subprocess=_mock_ok)
+    r1 = runner.run_batch("batch_1", task_file, tmp_path / "out1", core_text="PREFIX", mock_subprocess=_mock_ok)
+    r2 = runner.run_batch("batch_2", task_file, tmp_path / "out2", core_text="PREFIX", mock_subprocess=_mock_ok)
     assert r1.ok and r2.ok
     assert seen_profiles[0] == seen_profiles[1]
     assert Path(seen_profiles[0]).exists()
@@ -244,7 +244,7 @@ def test_agy_runner_pools_profile_slots_and_preserves_violation(tmp_path: Path) 
         seen_profiles.append(env["USERPROFILE"])
         return SimpleNamespace(stdout=viol_stdout, stderr="", returncode=0)
 
-    rv = runner.run_batch("batch_viol", task_file, tmp_path / "outv", core_text="PREFIX", contract="v2", mock_subprocess=_mock_viol)
+    rv = runner.run_batch("batch_viol", task_file, tmp_path / "outv", core_text="PREFIX", mock_subprocess=_mock_viol)
     assert rv.status == "VIOLATION"
     assert (tmp_path / "profiles" / "violation_batch_viol").is_dir()
 
