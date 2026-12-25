@@ -282,7 +282,7 @@ def test_radar_sheet_added_and_filtered_by_watchlist(tmp_path):
     path = _deliver(tmp_path, True)
     wb = load_workbook(path, read_only=True)
     try:
-        assert wb.sheetnames[0] == "Watchlist News" and wb.sheetnames[1] == SHEET_NAME
+        assert wb.sheetnames == ["Sự kiện Watchlist", "Watchlist News", SHEET_NAME]
         rows = list(wb[SHEET_NAME].iter_rows(values_only=True))
     finally:
         wb.close()
@@ -295,6 +295,6 @@ def test_radar_sheet_omitted_when_no_signals(tmp_path):
     path = _deliver(tmp_path, False)
     wb = load_workbook(path, read_only=True)
     try:
-        assert wb.sheetnames == ["Watchlist News"]
+        assert wb.sheetnames == ["Sự kiện Watchlist", "Watchlist News"]
     finally:
         wb.close()

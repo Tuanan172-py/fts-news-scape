@@ -9,6 +9,8 @@ import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 
 from src.agent.article_contract import analyzed_l1_sql
 
@@ -27,7 +29,41 @@ MIN_CO_OCCURRENCE = 3
 LOAD_MARGIN_DAYS = 40
 MIN_CASCADE_MEMBERS = 3
 
-_SENTIMENT_SCORE = {"positive": 1, "negative": -1, "neutral": 0}
+_SENTIMENT_SCORE = {"positive": 1, "negative": -1, "neutral": 0, "pos": 1, "neg": -1, "neu": 0}
+_CALENDAR_FILE = (
+    Path(__file__).resolve().parents[3]
+    / "plugins"
+    / "fpts-market-intel"
+    / "config"
+    / "trading_calendar.json"
+)
+
+
+@lru_cache(maxsize=4)
+def load_holidays(calendar_path: str | None = None) -> frozenset[date]:
+    """Load verified weekday exchange holidays from `trading_calendar.json`.
+
+    Args:
+        calendar_path: Optional override path to a calendar JSON file.
+
+    Returns:
+        Frozenset of holiday `date` objects; empty when the calendar file is absent.
+    """
+    target = Path(calendar_path) if calendar_path else _CALENDAR_FILE
+    if not target.is_file():
+        return frozenset()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    out: set[date] = set()
+    for entry in (data.get("years") or {}).values():
+        for raw_d in (entry or {}).get("holidays") or ():
+            try:
+                out.add(date.fromisoformat(str(raw_d)))
+            except ValueError:
+                continue
+    return frozenset(out)
 
 
 @dataclass
@@ -57,37 +93,42 @@ class Art:
     novelty: str | None
 
 
-def next_session(d: date) -> date:
-    """Return the first working day after day `d`, skipping Saturday and Sunday.
+def next_session(d: date, holidays: set[date] | frozenset[date] | None = None) -> date:
+    """Return the first open trading session after day `d`, skipping weekends and exchange holidays.
 
     Args:
         d: Starting day.
+        holidays: Optional exchange holiday set; None loads `trading_calendar.json`.
 
     Returns:
-        The next day from Monday to Friday.
+        The next open trading day on HOSE.
     """
+    closed = load_holidays() if holidays is None else holidays
     nxt = d + timedelta(days=1)
-    while nxt.weekday() >= 5:
+    while nxt.weekday() >= 5 or nxt in closed:
         nxt += timedelta(days=1)
     return nxt
 
 
-def trade_date_of(ts: datetime) -> date:
+def trade_date_of(ts: datetime, holidays: set[date] | frozenset[date] | None = None) -> date:
     """Determine the trading session first affected by a news item.
 
-    News published after 14:45 or on a weekend counts for the next working session. Holidays are not considered.
+    News published after 14:45, on a weekend, or on an exchange holiday maps to the next open
+    trading session.
 
     Args:
         ts: Publication time in Vietnam time.
+        holidays: Optional exchange holiday set; None loads `trading_calendar.json`.
 
     Returns:
         Date of the trading session.
     """
+    closed = load_holidays() if holidays is None else holidays
     d = ts.date()
-    if d.weekday() >= 5:
-        return next_session(d)
+    if d.weekday() >= 5 or d in closed:
+        return next_session(d, closed)
     if (ts.hour, ts.minute) > MARKET_CLOSE:
-        return next_session(d)
+        return next_session(d, closed)
     return d
 
 
@@ -343,9 +384,11 @@ def build_signal_daily(arts: list[Art], totals: Counter, profile: list[dict]) ->
         analysed[a.trade_date] += 1
         for e in a.entities:
             cell[(e, a.trade_date)].append(a)
+    closed = load_holidays()
     first, last = min(d for _, d in cell), max(d for _, d in cell)
     sessions = [first + timedelta(days=i) for i in range((last - first).days + 1)
-                if (first + timedelta(days=i)).weekday() < 5]
+                if (first + timedelta(days=i)).weekday() < 5
+                and (first + timedelta(days=i)) not in closed]
     counts: dict[str, dict[date, int]] = defaultdict(dict)
     for (e, d), items in cell.items():
         counts[e][d] = len(items)

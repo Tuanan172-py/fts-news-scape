@@ -438,6 +438,8 @@ class OpsDaemon:
                                 data=res.to_dict())
                 if ok and cfg.get("urgent_alerts", True):
                     self._urgent_alert(production)
+                if ok:
+                    self._watchlist_alert()
             finally:
                 self._research_running = False
 
@@ -459,6 +461,28 @@ class OpsDaemon:
             self.store.alert("news", text, dedup_key=f"news:{mark}")
         if mark:
             self.store.set_state(key, mark)
+
+    def _watchlist_alert(self) -> None:
+        """Dispatch per-user watchlist Telegram notifications through the isolated subscriber bot."""
+        wcfg = self.cfg.get("watchlist_alerts") or {}
+        if not wcfg.get("enabled", True):
+            return
+        try:
+            from src.ops.watchlist_alerts import dispatch_watchlist_alerts
+
+            res = dispatch_watchlist_alerts(
+                self.store,
+                cfg=wcfg,
+                secrets=self.secrets,
+            )
+            if res.get("sent"):
+                self.store.emit(
+                    "watchlist.alerted",
+                    f"Đã đẩy {res['sent']} cảnh báo watchlist tới {res['users_notified']} người dùng.",
+                    data=res,
+                )
+        except Exception as exc:  # noqa: BLE001 — subscriber notifications must not fail research_tick
+            self.store.emit("watchlist.alert_error", str(exc)[:300], level="warn")
 
     def digest_tick(self) -> None:
         """Send the digest at the configured times, once per time slot per day."""
