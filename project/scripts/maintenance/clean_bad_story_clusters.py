@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.core.stdio import force_utf8_stdio  # noqa: E402
 from src.db.preflight import resolve_db_path  # noqa: E402
+from src.db.store import ArticleStore  # noqa: E402
 from src.pipeline import story_cluster as sc  # noqa: E402
 
 force_utf8_stdio()
@@ -200,32 +201,21 @@ def audit_and_clean_clusters(
             "(SELECT DISTINCT cluster_id FROM cluster_members)"
         )
 
-        queued = 0
-        if enqueue_reanalysis and inherited_to_reanalyze:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS reanalysis_requests ("
-                "article_id TEXT PRIMARY KEY, tag TEXT NOT NULL, reason TEXT, "
-                "requested_at TEXT NOT NULL, requested_by TEXT)"
-            )
-            for aid in sorted(set(inherited_to_reanalyze)):
-                cur = conn.execute(
-                    "INSERT OR REPLACE INTO reanalysis_requests "
-                    "(article_id, tag, reason, requested_at, requested_by) VALUES (?, ?, ?, ?, ?)",
-                    (
-                        aid,
-                        "chot1-p1-fixed-cbtt",
-                        "Invalidated false inherited copy under P1-fixed legal disclosure guards",
-                        now_iso,
-                        "clean_bad_story_clusters",
-                    ),
-                )
-                queued += cur.rowcount
-
         conn.commit()
-        report["reanalysis_queued"] = queued
-        return report
     finally:
         conn.close()
+
+    queued = 0
+    if enqueue_reanalysis and inherited_to_reanalyze:
+        req_counts = ArticleStore(str(db_path)).request_reanalysis(
+            sorted(set(inherited_to_reanalyze)),
+            "Invalidated false inherited copy under P1-fixed legal disclosure guards",
+            "chot1-p1-fixed-cbtt",
+            now_iso,
+        )
+        queued = int(req_counts.get("requested", 0))
+    report["reanalysis_queued"] = queued
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:

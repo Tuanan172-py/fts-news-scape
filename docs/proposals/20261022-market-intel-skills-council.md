@@ -2,15 +2,15 @@
 id: PRP-20261022-market-intel-skills-council
 type: proposal
 title: Review council for fpts-market-intel analyst skills
-status: draft
+status: decided
 lane: normal
 created: 2026-10-22
-updated: 2026-10-22
+updated: 2026-12-25
 lang: en
 authors: [skills council (6 members), agent]
 adr: [ADR-0025]
-story: [US-044]
-plan: []
+story: [US-044, US-063]
+plan: [PLN-20261225-0347-event-unit-deep-research]
 evidence:
   - path:docs/proposals/20261022-market-intel-skills-council/position_1_co-ban.md
   - path:docs/proposals/20261022-market-intel-skills-council/position_2_thi-truong.md
@@ -106,5 +106,6 @@ summary_vi: Hội đồng giữ định hướng skill theo use case, nhưng ph�
 
 ## Outcome
 
-- Pending operator decision.
+- Project owner approved Option A on 2026-12-25 under `PLN-20261225-0347-event-unit-deep-research` (Decision 5.2) and `US-063`.
+- Implemented `is_enriched` filtering, `is_urgent` separation, share-of-voice normalization, strict read-only SQL validation, `check-env` diagnostics, expanded ticker stoplists, accent-free entity lookup, normalized `cooccur` lift, and six consolidated skills.
 - Process note: while testing C4 the red-team member read `C:\Windows\win.ini` and listed three file names in the operator's `Documents` folder, outside its assigned scratch folder (read-only, nothing written); recorded in position 5.

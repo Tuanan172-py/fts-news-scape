@@ -52,14 +52,14 @@
     "thue_quan_my": {
       "label": "Thuế quan Mỹ",
       "group": "dia_chinh_tri",
-      "entities": [],
+      "entities": ["MACRO_THEME:THUE_THUONG_MAI"],
       "keywords": ["thuế quan", "thuế đối ứng", "chống bán phá giá"]
     },
     "xung_dot": {
       "label": "Xung đột địa chính trị",
       "group": "dia_chinh_tri",
       "entities": [],
-      "keywords": ["xung đột", "chiến tranh", "Biển Đỏ", "Trung Đông", "Ukraine"]
+      "keywords": ["xung đột vũ trang", "xung đột quân sự", "xung đột địa chính trị", "căng thẳng địa chính trị", "chiến tranh", "Biển Đỏ", "Trung Đông", "Ukraine", "Iran", "Israel", "Hormuz", "Gaza"]
     },
     "dau_tu_cong": {
       "label": "Đầu tư công",
@@ -70,7 +70,7 @@
     "nang_hang": {
       "label": "Nâng hạng thị trường",
       "group": "cau_chuyen_dau_tu",
-      "entities": [],
+      "entities": ["MACRO_THEME:NANG_HANG_TTCK"],
       "keywords": ["nâng hạng", "FTSE", "MSCI"]
     },
     "krx": {
@@ -118,8 +118,8 @@
     "gia_thep": {
       "label": "Giá thép",
       "group": "hang_hoa",
-      "entities": [],
-      "keywords": ["giá thép", "thép"]
+      "entities": ["IND_GICS3:THEP"],
+      "keywords": ["giá thép", "thép xây dựng", "thép cuộn cán nóng", "HRC", "quặng sắt"]
     },
     "khoi_ngoai_etf": {
       "label": "Dòng vốn khối ngoại & ETF",

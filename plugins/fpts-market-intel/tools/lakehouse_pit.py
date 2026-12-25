@@ -11,7 +11,7 @@ from typing import Any
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 CALENDAR_FILE = CONFIG_DIR / "trading_calendar.json"
-CACHE_SCHEMA = "lakehouse-cache/1"
+CACHE_SCHEMA = "lakehouse-cache/2"
 CACHE_TABLES = ("raw_articles", "articles", "article_entities_all")
 MAP_START = date(2015, 1, 1)
 
@@ -140,7 +140,47 @@ def _file_sig(path: Path | None) -> list[Any] | None:
     return [str(path), st.st_size, st.st_mtime_ns]
 
 
-def cache_key(root: Path, partitions: list[Path], master_db: Path | None,
+def manifest_partition_sig(root: Path) -> dict[str, Any] | None:
+    """Build a partition signature from `_manifest/latest.json` without statting every Parquet file.
+
+    Only production manifests carrying per-file `sha256` digests and matching `total_partitions`
+    qualify; simpler manifests fall back to filesystem `stat()` inspection.
+
+    Args:
+        root: Lakehouse root directory.
+
+    Returns:
+        Manifest signature dictionary, or None when per-file digests are unavailable.
+    """
+    manifest_file = root / "_manifest" / "latest.json"
+    if not manifest_file.is_file():
+        return None
+    try:
+        raw = manifest_file.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    files = data.get("files")
+    if not isinstance(files, list) or not files:
+        return None
+    total_declared = int(data.get("total_partitions") or len(files))
+    if total_declared != len(files):
+        return None
+    entries: list[tuple[Any, ...]] = []
+    for item in files:
+        if not isinstance(item, dict) or not item.get("sha256"):
+            return None
+        entries.append((item.get("path"), item.get("sha256"), item.get("size_bytes"), item.get("rows")))
+    digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest()
+    return {
+        "mode": "manifest",
+        "manifest": _file_sig(manifest_file),
+        "n": len(entries),
+        "files_sha": digest,
+    }
+
+
+def cache_key(root: Path, partitions: list[Path] | None, master_db: Path | None,
               extra: dict[str, Any]) -> str:
     """Compute the cache key of a client session.
 
@@ -149,20 +189,33 @@ def cache_key(root: Path, partitions: list[Path], master_db: Path | None,
 
     Args:
         root: Lakehouse root.
-        partitions: Parquet partition files.
+        partitions: Parquet partition files, or None to prefer `_manifest/latest.json` digests.
         master_db: Intraday master database, or None.
         extra: Session options that change the materialized tables.
 
     Returns:
         Hex key.
     """
-    stats = [p.stat() for p in partitions]
+    msig = manifest_partition_sig(root) if partitions is None else None
+    if msig is not None:
+        part_payload: dict[str, Any] = msig
+    else:
+        pts = partitions if partitions is not None else sorted(root.glob("parquet/articles/*/*/*.parquet"))
+        stats = [p.stat() for p in pts]
+        part_payload = {
+            "mode": "stat",
+            "n": len(stats),
+            "size": sum(s.st_size for s in stats),
+            "mtime": max((s.st_mtime_ns for s in stats), default=0),
+        }
     code = [_file_sig(Path(__file__)), _file_sig(Path(__file__).with_name("lakehouse_client.py"))]
     payload = {
-        "schema": CACHE_SCHEMA, "root": str(root).lower(), "n": len(stats),
-        "size": sum(s.st_size for s in stats),
-        "mtime": max((s.st_mtime_ns for s in stats), default=0),
-        "master": _file_sig(master_db), "code": code, "extra": extra,
+        "schema": CACHE_SCHEMA,
+        "root": str(root).lower(),
+        "parts": part_payload,
+        "master": _file_sig(master_db),
+        "code": code,
+        "extra": extra,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -214,6 +267,58 @@ def attach_cache(con: Any, path: Path, key: str) -> dict[str, str] | None:
     except Exception:  # noqa: BLE001
         try:
             con.execute("DETACH lhcache")
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def hydrate_cutoff_from_live(
+    con: Any,
+    live_path: Path,
+    live_key: str,
+    cutoff_iso: str,
+) -> dict[str, str] | None:
+    """Hydrate a point-in-time cutoff session from a warm live cache without rescanning Parquet.
+
+    Args:
+        con: DuckDB connection.
+        live_path: Path to the live slot cache file.
+        live_key: Expected cache key for the live slot (`cutoff=None`).
+        cutoff_iso: Normalized ISO-8601 cutoff timestamp.
+
+    Returns:
+        Metadata dictionary from the live cache on hit, or None when unavailable.
+    """
+    if not live_path.is_file():
+        return None
+    try:
+        con.execute(f"ATTACH '{live_path.as_posix()}' AS lhbase (READ_ONLY)")
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        meta = dict(con.execute("SELECT key, value FROM lhbase._meta").fetchall())
+        if meta.get("cache_key") != live_key:
+            con.execute("DETACH lhbase")
+            return None
+        con.execute("CREATE OR REPLACE TEMP TABLE _cut_raw AS SELECT * FROM lhbase.raw_articles")
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE _cut_articles AS "
+            "SELECT * FROM lhbase.articles WHERE available_at < TRY_CAST(? AS TIMESTAMPTZ)",
+            [cutoff_iso],
+        )
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE _cut_entities AS "
+            "SELECT * FROM lhbase.article_entities_all "
+            "WHERE article_id IN (SELECT article_id FROM _cut_articles)"
+        )
+        con.execute("DETACH lhbase")
+        con.execute("CREATE OR REPLACE VIEW raw_articles AS SELECT * FROM _cut_raw")
+        con.execute("CREATE OR REPLACE VIEW articles AS SELECT * FROM _cut_articles")
+        con.execute("CREATE OR REPLACE VIEW article_entities_all AS SELECT * FROM _cut_entities")
+        return meta
+    except Exception:  # noqa: BLE001
+        try:
+            con.execute("DETACH lhbase")
         except Exception:  # noqa: BLE001
             pass
         return None

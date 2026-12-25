@@ -34,20 +34,14 @@ def test_plugin_rules_and_tools():
 
 
 def test_plugin_skills_catalog():
-    """Kiểm tra mọi kỹ năng nghiệp vụ theo team đều có SKILL.md với frontmatter chuẩn."""
+    """Kiểm tra 6 kỹ năng cốt lõi đã hợp nhất theo PRP-20261022 đều có SKILL.md với frontmatter chuẩn."""
     expected_skills = [
-        "news-ticker-screener",
-        "news-ticker-timeline",
-        "news-catalyst-tracker",
-        "news-sector-impact",
-        "news-buzz-radar",
-        "news-sentiment-pulse",
-        "news-price-explainer",
-        "news-macro-timeline",
-        "news-theme-trend",
-        "news-geo-link",
-        "news-daily-brief",
-        "news-lakehouse-explorer",
+        "news-timeline",
+        "news-explain-session",
+        "news-what-is-hot",
+        "news-sentiment",
+        "news-who-is-affected",
+        "news-morning-brief",
     ]
     present = {p.name for p in (PLUGIN_ROOT / "skills").iterdir() if p.is_dir()}
     assert present == set(expected_skills)
@@ -58,6 +52,7 @@ def test_plugin_skills_catalog():
 
         content = skill_file.read_text(encoding="utf-8")
         assert content.startswith("---"), f"Thiếu frontmatter YAML trong {skill_file}"
+        assert "%USERPROFILE%" not in content, f"Còn cú pháp cmd %USERPROFILE% trong {skill_file}"
 
         parts = content.split("---", 2)
         assert len(parts) >= 3, f"Frontmatter không đóng đúng cách trong {skill_file}"
@@ -79,7 +74,7 @@ def test_skill_commands_exist_in_client():
     valid = set(sub.choices)
     for skill_file in (PLUGIN_ROOT / "skills").glob("*/SKILL.md"):
         text = skill_file.read_text(encoding="utf-8")
-        for cmd in re.findall(r"python \$LH ([a-z-]+)", text):
+        for cmd in re.findall(r"python \$LH (?:--cutoff \S+ )?([a-z-]+)", text):
             assert cmd in valid, f"{skill_file.parent.name} gọi lệnh không tồn tại: {cmd}"
 
 

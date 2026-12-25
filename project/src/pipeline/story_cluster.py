@@ -517,13 +517,23 @@ def is_valid_copy_pair(a: Doc, b: Doc, *, containment: float = 1.0) -> bool:
         return False
     if has_legal_antonym_flip(a, b):
         return False
+    fa, fb = a.extra.get("market_facet") or "", b.extra.get("market_facet") or ""
+    if fa and fb and fa != fb:
+        return False
+    tj = title_overlap(a, b)
+    if (a.extra.get("is_conference") or b.extra.get("is_conference")) and tj < 0.45:
+        return False
+    if (a.extra.get("is_award") or b.extra.get("is_award")) and tj < 0.65:
+        return False
+    if (a.extra.get("is_roundup") or b.extra.get("is_roundup")) and tj < 0.60:
+        return False
     needs_strict_title = (
         a.extra.get("is_legal")
         or b.extra.get("is_legal")
         or a.extra.get("is_stub")
         or b.extra.get("is_stub")
     )
-    if needs_strict_title and title_overlap(a, b) < LEGAL_COPY_TITLE_MIN:
+    if needs_strict_title and tj < LEGAL_COPY_TITLE_MIN:
         return False
     return True
 

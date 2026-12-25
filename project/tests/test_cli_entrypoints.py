@@ -36,6 +36,8 @@ AUTOMATION_CLIS = [
     "scripts/lakehouse_cli.py",
     "scripts/db_snapshot.py",
     "scripts/maintenance/release_stale_waves.py",
+    "scripts/maintenance/clean_bad_story_clusters.py",
+    "scripts/maintenance/prepare_con1_gold_sample.py",
     "scripts/maintenance/verify_ops_queue.py",
     "scripts/maintenance/verify_wave_citations.py",
     "scripts/maintenance/audit_m4_m5_integrity.py",

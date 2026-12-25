@@ -121,7 +121,7 @@ any governed document; open a body only when its summary is relevant.
 | [PRP-20261001-insight-analytics](proposals/20261001-insight-analytics.md) | decided | Insight analytics from news data | Which insights can be derived from existing news data? Build deterministic derived signal tables (attention, stale reprints, adjusted sentiment, topics, links, timing), and validate them against prices before calling them trading signals. |
 | [PRP-20261001-ops-council](proposals/20261001-ops-council.md) | decided | Review council for autonomous 24/7 operations with human in the loop | Should the uncommitted ops daemon run Article Lane waves autonomously? Council kept the direction, raised seven blockers B1-B7, removed the per-wave approval gate; operator accepted, ADR-0012 and ADR-0014 followed. |
 | [PRP-20261005-audit-dieu-phoi-agent](proposals/20261005-audit-dieu-phoi-agent.md) | decided | Orchestration audit of agents acting outside the workflow | Asks whether agents ran outside the workflow or against instructions; finds daemon and article-processor compliant, with violations from manual waves and three mechanism gaps, fixed in order under US-037. |
-| [PRP-20261022-market-intel-skills-council](proposals/20261022-market-intel-skills-council.md) | draft | Review council for fpts-market-intel analyst skills | Are the US-044 skills fit for analysts on the one-year sandbox? Keep the direction, but first exclude unenriched articles, normalize for collection volume, close the SQL file read and fold twelve skills into six. |
+| [PRP-20261022-market-intel-skills-council](proposals/20261022-market-intel-skills-council.md) | decided | Review council for fpts-market-intel analyst skills | Are the US-044 skills fit for analysts on the one-year sandbox? Keep the direction, but first exclude unenriched articles, normalize for collection volume, close the SQL file read and fold twelve skills into six. |
 
 ## plan
 
@@ -207,18 +207,12 @@ any governed document; open a body only when its summary is relevant.
 | [None](../.agents/skills/warehouse-backlog-observability/SKILL.md) | None |  |  |
 | [None](../.agents/skills/watchlist-curator/SKILL.md) | None |  |  |
 | [None](../.agents/skills/why/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-buzz-radar/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-catalyst-tracker/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-daily-brief/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-geo-link/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-lakehouse-explorer/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-macro-timeline/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-price-explainer/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-sector-impact/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-sentiment-pulse/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-theme-trend/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-ticker-screener/SKILL.md) | None |  |  |
-| [None](../plugins/fpts-market-intel/skills/news-ticker-timeline/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-explain-session/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-morning-brief/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-sentiment/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-timeline/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-what-is-hot/SKILL.md) | None |  |  |
+| [None](../plugins/fpts-market-intel/skills/news-who-is-affected/SKILL.md) | None |  |  |
 
 ## okf
 

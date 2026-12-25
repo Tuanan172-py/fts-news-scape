@@ -57,22 +57,193 @@ REQUIRED_COLUMNS: dict[str, str] = {
 }
 
 NON_TICKER_3CHAR = frozenset({
-    "GDP", "CPI", "PMI", "FED", "USD", "EUR", "JPY", "CNY", "VND",
-    "CEO", "CFO", "COO", "ETF", "IPO", "ROE", "ROA", "EPS", "OTC", "GMT",
-    "FDI", "ODA", "BOT", "VAT", "WTO", "IMF", "ILO", "WHO", "WB",
+    "GDP", "CPI", "PPI", "PMI", "FED", "ECB", "BOJ", "SBV", "SSC", "IMF", "ILO", "WHO", "WB", "ADB",
+    "USD", "EUR", "JPY", "CNY", "VND", "GBP", "AUD", "SGD", "KRW", "THB",
+    "CEO", "CFO", "COO", "CTO", "ETF", "IPO", "ROE", "ROA", "ROS", "EPS", "NIM", "CAR", "NPL",
+    "OTC", "HNX", "VSD", "KRX", "GMT", "ICT", "UTC",
+    "FDI", "ODA", "BOT", "PPP", "VAT", "CIT", "PIT", "WTO",
+    "IOT", "ERP", "SJC", "TOP", "VIP", "HOT", "NEW", "PRO", "MAX", "MIN",
+    "BDS", "KCN", "CCN", "XNK", "TTP", "EVN", "PVN", "TKV", "MOF", "MPI", "MOC", "MOT", "MOH",
+    "DAU", "GIA", "VON", "VAY", "NOI", "MOI", "CAO", "TOT", "XAU", "LON", "NHO", "SAN",
+    "TIN", "BAO", "NAM", "QUY", "DOT", "LAN",
 })
 
 _FORBIDDEN_SQL_KW_RE = re.compile(
-    r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE|COPY|ATTACH|DETACH|"
-    r"EXPORT|INSTALL|LOAD|PRAGMA|CALL|SET)\b",
+    r"\b(DROP|DELETE|UPDATE|INSERT|MERGE|TRUNCATE|ALTER|CREATE|REPLACE|COPY|ATTACH|DETACH|"
+    r"EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|CALL|SET|RESET|USE|CHECKPOINT|VACUUM|FORCE|SECRET)\b",
     re.IGNORECASE,
 )
 _FORBIDDEN_SQL_FN_RE = re.compile(
-    r"\b(READ_TEXT|READ_BLOB|READ_CSV|READ_CSV_AUTO|READ_JSON|READ_JSON_AUTO|"
-    r"READ_PARQUET|PARQUET_SCAN|SQLITE_SCAN|SQLITE_ATTACH|GLOB|"
-    r"DUCKDB_SETTINGS|DUCKDB_SECRETS|CURRENT_SETTING)\s*\(",
+    r"\b(READ_\w+|PARQUET_\w+|CSV_\w+|JSON_\w+|SQLITE_\w+|POSTGRES_\w+|MYSQL_\w+|"
+    r"ICEBERG_\w+|DELTA_\w+|EXCEL_\w+|WRITE_\w+|GLOB|DUCKDB_\w+|PRAGMA_\w+|"
+    r"CURRENT_SETTING|GETENV)\s*\(",
     re.IGNORECASE,
 )
+
+
+def _strip_sql_comments_and_strings(sql: str) -> tuple[str, str]:
+    """Tách bỏ chú thích SQL và thay hằng chuỗi đơn bằng token kiểm tra an toàn.
+
+    Args:
+        sql: Câu lệnh SQL thô từ người gọi.
+
+    Returns:
+        Bộ `(with_str_tokens, without_strings)` đã xoá chú thích `--` và `/* ... */`
+        đồng thời bóc dấu nháy kép quanh định danh để chống lách luật kiểu `"COPY"`.
+    """
+    out_tokens: list[str] = []
+    out_nostr: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            out_tokens.append(" ")
+            out_nostr.append(" ")
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i = min(i + 2, n)
+            out_tokens.append(" ")
+            out_nostr.append(" ")
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if sql[i] == "'" and i + 1 < n and sql[i + 1] == "'":
+                    i += 2
+                    continue
+                if sql[i] == "'":
+                    i += 1
+                    break
+                i += 1
+            out_tokens.append(" '__STR__' ")
+            out_nostr.append(" ")
+            continue
+        if ch == '"':
+            i += 1
+            ident: list[str] = []
+            while i < n:
+                if sql[i] == '"' and i + 1 < n and sql[i + 1] == '"':
+                    ident.append('"')
+                    i += 2
+                    continue
+                if sql[i] == '"':
+                    i += 1
+                    break
+                ident.append(sql[i])
+                i += 1
+            word = "".join(ident)
+            out_tokens.append(f" {word} ")
+            out_nostr.append(f" {word} ")
+            continue
+        out_tokens.append(ch)
+        out_nostr.append(ch)
+        i += 1
+    return "".join(out_tokens), "".join(out_nostr)
+
+
+def _validate_readonly_sql(sql: str) -> None:
+    """Kiểm định nghiêm ngặt câu lệnh SQL chỉ đọc trên các view nội bộ của phiên DuckDB.
+
+    Args:
+        sql: Câu lệnh SQL cần kiểm tra.
+
+    Raises:
+        ValueError: Khi câu lệnh rỗng, ghép nhiều lệnh, không bắt đầu bằng SELECT/WITH,
+            dùng từ khoá thay đổi trạng thái hoặc đọc tệp ngoài.
+    """
+    if not sql or not sql.strip():
+        raise ValueError("Chỉ cho phép truy vấn đọc dữ liệu (câu lệnh rỗng)")
+    with_str, no_str = _strip_sql_comments_and_strings(sql)
+    if re.search(r"\b(?:FROM|JOIN)\s*'__STR__'", with_str, re.IGNORECASE):
+        raise ValueError(
+            "Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm đọc đường dẫn tệp trực tiếp trong FROM/JOIN"
+        )
+    trimmed = no_str.strip()
+    if trimmed.endswith(";"):
+        trimmed = trimmed[:-1].strip()
+    if ";" in trimmed:
+        raise ValueError("Chỉ cho phép truy vấn đọc dữ liệu đơn lẻ, cấm ghép nhiều câu lệnh SQL")
+    m_kw = _FORBIDDEN_SQL_KW_RE.search(trimmed)
+    if m_kw:
+        raise ValueError(
+            f"Chỉ cho phép truy vấn đọc dữ liệu, cấm từ khóa: {m_kw.group(1).upper()}"
+        )
+    m_fn = _FORBIDDEN_SQL_FN_RE.search(trimmed)
+    if m_fn:
+        raise ValueError(
+            f"Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm hàm đọc tệp ngoài: {m_fn.group(1).upper()}"
+        )
+    if not re.match(r"^(?:SELECT|WITH)\b", trimmed, re.IGNORECASE):
+        raise ValueError("Chỉ cho phép truy vấn đọc dữ liệu bắt đầu bằng SELECT hoặc WITH")
+
+
+def check_python_environment(custom_root: str | Path | None = None) -> dict[str, Any]:
+    """Kiểm tra trình thông dịch Python, thư viện `duckdb`/`pyarrow` và đường dẫn Lakehouse.
+
+    Args:
+        custom_root: Đường dẫn Lakehouse tùy chọn để kiểm tra kèm.
+
+    Returns:
+        Từ điển chẩn đoán môi trường kèm danh sách trình thông dịch thay thế nếu thiếu `duckdb`.
+    """
+    import shutil
+    import subprocess
+
+    pyarrow_ver: str | None = None
+    try:
+        import pyarrow as _pa
+        pyarrow_ver = getattr(_pa, "__version__", "installed")
+    except ImportError:
+        pyarrow_ver = None
+
+    lakehouse_root: str | None = None
+    lakehouse_err: str | None = None
+    try:
+        lakehouse_root = str(resolve_lakehouse_root(custom_root))
+    except FileNotFoundError as exc:
+        lakehouse_err = str(exc).splitlines()[0]
+
+    candidates: list[str] = []
+    if duckdb is None:
+        probe_paths = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python313" / "python.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python312" / "python.exe",
+            Path("C:/venvs/news-scape/Scripts/python.exe"),
+        ]
+        py_launcher = shutil.which("py")
+        if py_launcher:
+            probe_paths.append(Path(py_launcher))
+        for cand in probe_paths:
+            if not cand.exists():
+                continue
+            cmd = [str(cand), "-3.13", "-c", "import duckdb; print(duckdb.__version__)"] if cand.stem.lower() == "py" else [
+                str(cand), "-c", "import duckdb; print(duckdb.__version__)"
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+                if proc.returncode == 0:
+                    candidates.append(" ".join(cmd[:-2]))
+            except OSError:
+                continue
+
+    return {
+        "ok": duckdb is not None,
+        "executable": sys.executable,
+        "python_version": sys.version.split()[0],
+        "duckdb_version": getattr(duckdb, "__version__", None) if duckdb is not None else None,
+        "pyarrow_version": pyarrow_ver,
+        "lakehouse_root": lakehouse_root,
+        "lakehouse_error": lakehouse_err,
+        "fallback_interpreters": candidates,
+    }
 
 
 def _fold_vn(text: str) -> str:
@@ -305,23 +476,68 @@ def normalize_cutoff(cutoff: str | None) -> str | None:
     return dt.isoformat(timespec="seconds")
 
 
-STORY_COLUMNS = """
+_REP_ORDER_SQL = (
+    "struct_pack("
+    "c := CASE WHEN coalesce(story_role, 'canonical') = 'copy' THEN 1 ELSE 0 END, "
+    "e := CASE WHEN is_enriched THEN 0 ELSE 1 END, "
+    "p := CASE WHEN coalesce(published_at_precision, 'datetime') = 'date' THEN 1 ELSE 0 END, "
+    "r := -(length(coalesce(summary, '')) + length(coalesce(implication, ''))), "
+    "t := coalesce(published_at, ''), "
+    "i := coalesce(article_id, '')"
+    ")"
+)
+_FIRST_ORDER_SQL = (
+    "struct_pack("
+    "p := CASE WHEN coalesce(published_at_precision, 'datetime') = 'date' THEN 1 ELSE 0 END, "
+    "t := coalesce(published_at, ''), "
+    "i := coalesce(article_id, '')"
+    ")"
+)
+_LAST_ORDER_SQL = (
+    "struct_pack("
+    "p := CASE WHEN coalesce(published_at_precision, 'datetime') = 'date' THEN 0 ELSE 1 END, "
+    "a := coalesce(CAST(available_at AS VARCHAR), coalesce(published_at, '')), "
+    "t := coalesce(published_at, ''), "
+    "i := coalesce(article_id, '')"
+    ")"
+)
+
+STORY_COLUMNS = f"""
     story_key,
-    arg_min(article_id, published_at) AS article_id,
-    arg_min(title, published_at) AS title,
+    arg_min(article_id, {_REP_ORDER_SQL}) AS article_id,
+    arg_min(title, {_REP_ORDER_SQL}) AS title,
     min(published_at) AS first_published,
     max(published_at) AS last_published,
     count(*) AS n_articles,
     count(DISTINCT source_domain) AS n_sources,
+    greatest(
+        count(DISTINCT source_domain) FILTER (WHERE coalesce(story_role, 'canonical') <> 'copy'),
+        CASE WHEN count(*) > 0 THEN 1 ELSE 0 END
+    ) AS n_independent_sources,
     list(DISTINCT source_domain ORDER BY source_domain) AS sources,
-    arg_min(source_domain, published_at) AS first_source,
-    arg_min(url, published_at) AS url,
-    arg_min(summary, published_at) AS summary,
-    arg_min(key_points, published_at) AS key_points,
-    arg_min(implication, published_at) AS implication,
-    arg_min(sentiment, published_at) AS sentiment,
-    arg_min(time_sensitivity, published_at) AS time_sensitivity,
-    bool_or(is_hot) AS is_hot
+    arg_min(source_domain, {_FIRST_ORDER_SQL}) AS first_source,
+    arg_min(url, {_REP_ORDER_SQL}) AS url,
+    arg_min(summary, {_REP_ORDER_SQL}) AS summary,
+    arg_min(key_points, {_REP_ORDER_SQL}) AS key_points,
+    arg_min(implication, {_REP_ORDER_SQL}) AS implication,
+    arg_min(sentiment, {_REP_ORDER_SQL}) AS sentiment,
+    arg_min(time_sensitivity, {_REP_ORDER_SQL}) AS time_sensitivity,
+    bool_or(is_hot) AS is_hot,
+    bool_or(is_urgent) AS is_urgent,
+    arg_max(article_id, {_LAST_ORDER_SQL}) AS latest_article_id,
+    arg_max(title, {_LAST_ORDER_SQL}) AS latest_title,
+    arg_max(summary, {_LAST_ORDER_SQL}) AS latest_summary,
+    arg_max(source_domain, {_LAST_ORDER_SQL}) AS latest_source,
+    list(
+        struct_pack(
+            source := source_domain,
+            published_at := published_at,
+            title := title,
+            sentiment := sentiment,
+            role := coalesce(story_role, 'canonical')
+        )
+        ORDER BY published_at, article_id
+    ) AS headlines
 """
 
 
@@ -461,8 +677,15 @@ class NewsLakehouseClient:
             FileNotFoundError: Nếu không tìm thấy thư mục Lakehouse.
         """
         if duckdb is None:
+            env_diag = check_python_environment(root if isinstance(root, (str, Path)) else None)
+            hint = (
+                f" Gợi ý trình thông dịch có sẵn duckdb: {env_diag['fallback_interpreters'][0]}"
+                if env_diag.get("fallback_interpreters")
+                else ""
+            )
             raise RuntimeError(
-                "Chưa cài đặt thư viện 'duckdb'. Vui lòng chạy: pip install duckdb"
+                f"Chưa cài đặt thư viện 'duckdb' trên {sys.executable}. "
+                f"Vui lòng chạy: pip install duckdb.{hint}"
             )
         self._explicit_root = root is not None
         self.root = resolve_lakehouse_root(root)
@@ -470,10 +693,18 @@ class NewsLakehouseClient:
         self.master_db_path = self._resolve_master_db(master_db)
         self.intraday_delta_rows = 0
         self.con = duckdb.connect(database=":memory:")
+        try:
+            self.con.execute("SET TimeZone = 'Asia/Ho_Chi_Minh'")
+        except Exception:  # noqa: BLE001
+            try:
+                self.con.execute("SET TimeZone = 'Asia/Bangkok'")
+            except Exception:  # noqa: BLE001
+                pass
         self.themes = load_themes(themes_path)
         self.regime_from = load_regime_start()
         self.universes = load_universes()
         self._universe_policy = load_universe_policy()
+        self._catalog_tickers = self._load_catalog_tickers()
         self._range_cache: dict[str, Any] | None = None
         self._materialized = False
         self.cutoff = normalize_cutoff(cutoff)
@@ -481,16 +712,43 @@ class NewsLakehouseClient:
         self.cache_hit = False
         self._open_session(cache)
 
+    def _load_catalog_tickers(self) -> set[str] | None:
+        """Đọc danh sách mã cổ phiếu niêm yết hợp lệ từ `_catalog/entities.json` nếu có."""
+        if self.root is None:
+            return None
+        cat_file = self.root / "_catalog" / "entities.json"
+        if not cat_file.is_file():
+            return None
+        try:
+            data = json.loads(cat_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        tickers: set[str] = set()
+        items = data.get("entities") if isinstance(data, dict) else data
+        if isinstance(items, list):
+            for entry in items:
+                if isinstance(entry, dict):
+                    eid = str(entry.get("entity_id") or entry.get("id") or "").upper()
+                else:
+                    eid = str(entry).upper()
+                if eid.startswith("TICKER:") and len(eid) > 7:
+                    tickers.add(eid.split(":", 1)[1])
+        elif isinstance(data, dict):
+            for k in data:
+                up = str(k).upper()
+                if up.startswith("TICKER:") and len(up) > 7:
+                    tickers.add(up.split(":", 1)[1])
+        return tickers if len(tickers) >= 50 else None
+
     def _open_session(self, cache: bool) -> None:
         """Dựng view, ưu tiên đọc bảng đã dựng từ cache cục bộ khi khoá cache khớp.
 
         Args:
             cache: Có dùng cache cục bộ hay không.
         """
-        key = path = None
-        if cache and os.environ.get("NEWS_LAKEHOUSE_DISABLE_CACHE") != "1":
-            parts = sorted(self.root.glob("parquet/articles/*/*/*.parquet"))
-            key = lakehouse_pit.cache_key(self.root, parts, self.master_db_path, {
+        key = path = live_key = live_path = None
+        if cache and self.root is not None and os.environ.get("NEWS_LAKEHOUSE_DISABLE_CACHE") != "1":
+            key = lakehouse_pit.cache_key(self.root, None, self.master_db_path, {
                 "cutoff": self.cutoff, "calendar": self.calendar["sha"]})
             path = lakehouse_pit.cache_path(self.root, "cutoff" if self.cutoff else "live")
             meta = lakehouse_pit.attach_cache(self.con, path, key)
@@ -500,6 +758,18 @@ class NewsLakehouseClient:
                 self.intraday_delta_rows = int(meta.get("intraday_delta_rows") or 0)
                 self._entity_view()
                 return
+            if self.cutoff:
+                live_key = lakehouse_pit.cache_key(self.root, None, self.master_db_path, {
+                    "cutoff": None, "calendar": self.calendar["sha"]})
+                live_path = lakehouse_pit.cache_path(self.root, "live")
+                base_meta = lakehouse_pit.hydrate_cutoff_from_live(self.con, live_path, live_key, self.cutoff)
+                if base_meta is not None:
+                    self.intraday_delta_rows = int(base_meta.get("intraday_delta_rows") or 0)
+                    self._entity_view()
+                    self._materialize()
+                    lakehouse_pit.save_cache(self.con, path, key,
+                                             {"intraday_delta_rows": self.intraday_delta_rows})
+                    return
         self._build_views()
         if key and path:
             self._materialize()
@@ -725,6 +995,8 @@ class NewsLakehouseClient:
         cutoff_sql = (f"AND {avail} < TRY_CAST('{self.cutoff}' AS TIMESTAMPTZ)" if self.cutoff else "")
         session = ("CAST(substr(published_at, 1, 10) AS DATE) + CASE WHEN "
                    f"substr(published_at, 12, 5) >= '{ATC_CUTOFF}' THEN 1 ELSE 0 END")
+        enriched_expr = "length(trim(coalesce(summary, ''))) > 0"
+        norm_title_expr = "nullif(trim(lower(regexp_replace(coalesce(title, ''), '[^\\pL\\pN]+', ' ', 'g'))), '')"
         self.con.execute(f"""
             CREATE OR REPLACE VIEW articles AS
             SELECT
@@ -734,19 +1006,36 @@ class NewsLakehouseClient:
                                      TRY_CAST(published_at AS TIMESTAMPTZ))
                             - TRY_CAST(published_at AS TIMESTAMPTZ)) / 60.0, 1) AS capture_lag_min,
                 CAST(substr(published_at, 1, 10) AS DATE) AS pub_date,
-                coalesce(nullif(story_id, ''), nullif(trim(lower(regexp_replace(coalesce(title, ''), '[^\\pL\\pN]+', ' ', 'g'))), ''),
-                         article_id) AS story_key,
-                CASE lower(coalesce(sentiment, ''))
-                    WHEN 'positive' THEN 1 WHEN 'pos' THEN 1
-                    WHEN 'negative' THEN -1 WHEN 'neg' THEN -1
-                    WHEN 'neutral' THEN 0 WHEN 'neu' THEN 0
+                coalesce(
+                    nullif(story_id, ''),
+                    CASE
+                        WHEN {norm_title_expr} IS NOT NULL
+                        THEN {norm_title_expr} || '#' || strftime(
+                            date_trunc('week', CAST(substr(published_at, 1, 10) AS DATE)), '%Y-%m-%d'
+                        )
+                        ELSE NULL
+                    END,
+                    article_id
+                ) AS story_key,
+                ({enriched_expr}) AS is_enriched,
+                ({enriched_expr} AND lower(coalesce(time_sensitivity, '')) IN ('urgent', 'urg')) AS is_urgent,
+                CASE
+                    WHEN NOT ({enriched_expr}) THEN NULL
+                    ELSE CASE lower(coalesce(sentiment, ''))
+                        WHEN 'positive' THEN 1 WHEN 'pos' THEN 1
+                        WHEN 'negative' THEN -1 WHEN 'neg' THEN -1
+                        WHEN 'neutral' THEN 0 WHEN 'neu' THEN 0
+                    END
                 END AS sent_score,
-                lower(coalesce(time_sensitivity, '')) IN ('urgent', 'urg', 'today') AS is_hot,
-                CASE lower(coalesce(time_sensitivity, ''))
-                    WHEN 'urgent' THEN {URGENCY_WEIGHTS['urgent']} WHEN 'urg' THEN {URGENCY_WEIGHTS['urgent']}
-                    WHEN 'today' THEN {URGENCY_WEIGHTS['today']}
-                    WHEN 'this_week' THEN {URGENCY_WEIGHTS['this_week']}
-                    ELSE {URGENCY_WEIGHTS['archive']}
+                ({enriched_expr} AND lower(coalesce(time_sensitivity, '')) IN ('urgent', 'urg', 'today')) AS is_hot,
+                CASE
+                    WHEN NOT ({enriched_expr}) THEN 0.0
+                    ELSE CASE lower(coalesce(time_sensitivity, ''))
+                        WHEN 'urgent' THEN {URGENCY_WEIGHTS['urgent']} WHEN 'urg' THEN {URGENCY_WEIGHTS['urgent']}
+                        WHEN 'today' THEN {URGENCY_WEIGHTS['today']}
+                        WHEN 'this_week' THEN {URGENCY_WEIGHTS['this_week']}
+                        ELSE {URGENCY_WEIGHTS['archive']}
+                    END
                 END AS urgency_w,
                 coalesce((SELECT t.trade_d FROM _trading_map t WHERE t.d = {session}), CAST(CASE
                     WHEN dayofweek(CAST(substr(published_at, 1, 10) AS DATE)
@@ -790,6 +1079,11 @@ class NewsLakehouseClient:
                   AND trim(s) <> ''
                   AND coalesce(gold_status, '') <> 'GOLD'
                   AND coalesce(array_length(entities), 0) = 0
+                  AND NOT (
+                      upper(trim(s)) = 'HCM'
+                      AND regexp_matches(lower(coalesce(title, '')), '(tp\\.?\\s*hcm|hồ chí minh|tphcm)')
+                      AND NOT regexp_matches(lower(coalesce(title, '')), '(hsc|chứng khoán tp|cổ phiếu hcm)')
+                  )
             ),
             normalized AS (
                 SELECT article_id,
@@ -854,11 +1148,17 @@ class NewsLakehouseClient:
             return dict(self._range_cache)
         row = self._rows(
             "SELECT min(pub_date) AS data_from, max(pub_date) AS data_to, "
-            "count(DISTINCT pub_date) AS days_with_data, count(*) AS n_articles FROM articles"
+            "count(DISTINCT pub_date) AS days_with_data, count(*) AS n_articles, "
+            "count(*) FILTER (WHERE is_enriched) AS n_enriched_articles, "
+            "min(pub_date) FILTER (WHERE is_enriched) AS enriched_from "
+            "FROM articles"
         )[0]
         dense = self._rows(f"""
             WITH daily AS (
-                SELECT pub_date AS d, count(*) AS n FROM articles GROUP BY 1
+                SELECT pub_date AS d, count(*) AS n
+                FROM articles
+                WHERE is_enriched
+                GROUP BY 1
             )
             SELECT min(d) AS dense_from FROM daily
             WHERE n >= {DENSE_MIN_ARTICLES_PER_DAY}
@@ -915,6 +1215,25 @@ class NewsLakehouseClient:
             Từ điển `label`, `mode`, `entities`, `keywords`.
         """
         raw = target.strip()
+        if "," in raw:
+            parts = [p.strip() for p in raw.split(",") if p.strip()]
+            if len(parts) >= 2:
+                subs = [self.resolve_target(p) for p in parts]
+                ents: list[str] = []
+                kws: list[str] = []
+                for sub in subs:
+                    for e in sub["entities"]:
+                        if e not in ents:
+                            ents.append(e)
+                    for kw in sub["keywords"]:
+                        if kw not in kws:
+                            kws.append(kw)
+                return {
+                    "label": ", ".join(s["label"] for s in subs),
+                    "mode": "multi",
+                    "entities": ents,
+                    "keywords": kws,
+                }
         key = raw.lower().removeprefix("theme:")
         if key in self.themes:
             th = self.themes[key]
@@ -925,19 +1244,20 @@ class NewsLakehouseClient:
             return {"label": raw.upper(), "mode": "entity", "entities": [raw.upper()], "keywords": []}
         up = raw.upper()
         if len(up) == 3 and up.isascii() and up.isalnum():
-            has_ticker = self._rows(
-                "SELECT 1 FROM article_entities_all WHERE entity_id = ? LIMIT 1",
-                [f"TICKER:{up}"],
-            )
-            if has_ticker:
-                return {"label": up, "mode": "ticker", "entities": [f"TICKER:{up}"], "keywords": []}
+            if up not in NON_TICKER_3CHAR:
+                has_ticker = self._rows(
+                    "SELECT 1 FROM article_entities_all WHERE entity_id = ? LIMIT 1",
+                    [f"TICKER:{up}"],
+                )
+                if has_ticker:
+                    return {"label": up, "mode": "ticker", "entities": [f"TICKER:{up}"], "keywords": []}
             other_code_hits = [r["entity_id"] for r in self._rows(
                 "SELECT DISTINCT entity_id FROM article_entities_all WHERE split_part(entity_id, ':', 2) = ?",
                 [up],
             )]
             if other_code_hits:
                 return {"label": raw, "mode": "entity", "entities": sorted(other_code_hits), "keywords": []}
-            if up not in NON_TICKER_3CHAR:
+            if up not in NON_TICKER_3CHAR and (self._catalog_tickers is None or up in self._catalog_tickers):
                 return {"label": up, "mode": "ticker", "entities": [f"TICKER:{up}"], "keywords": []}
             return {"label": raw, "mode": "keyword", "entities": [], "keywords": [raw]}
         code = up.replace(" ", "_")
@@ -1033,11 +1353,14 @@ class NewsLakehouseClient:
         rng = self.data_range()
         pit = self._rows("""
             SELECT count(*) AS n,
+                   count(*) FILTER (WHERE is_enriched) AS n_enriched,
                    count(first_seen_at) AS n_first_seen,
                    count(story_id) AS n_story,
                    count(*) FILTER (WHERE published_at_precision = 'date') AS n_date_only,
                    max(available_at) AS newest_available_at
             FROM articles""")[0]
+        if not self.cutoff and rng.get("n_articles"):
+            total_unique = max(int(total_unique or 0), int(rng["n_articles"]))
         years = {d.year for d in (rng["data_from"], rng["data_to"]) if d}
         if len(years) == 2:
             years = set(range(min(years), max(years) + 1))
@@ -1050,6 +1373,8 @@ class NewsLakehouseClient:
             "cutoff": self.cutoff,
             "cache_hit": self.cache_hit,
             "pit_coverage": {
+                "enriched_articles": pit["n_enriched"],
+                "enriched_share": round(pit["n_enriched"] / pit["n"], 4) if pit["n"] else None,
                 "first_seen_share": round(pit["n_first_seen"] / pit["n"], 4) if pit["n"] else None,
                 "story_share": round(pit["n_story"] / pit["n"], 4) if pit["n"] else None,
                 "date_only_articles": pit["n_date_only"],
@@ -1114,90 +1439,87 @@ class NewsLakehouseClient:
         """
         return self._rows(sql, params)
 
-    def query_urgent(self, limit: int = 30) -> list[dict[str, Any]]:
-        """Lọc các bài viết có độ nhạy thời gian khẩn cấp (urgent hoặc today).
+    def query_urgent(self, limit: int = 30, *, urgent_only: bool = False) -> list[dict[str, Any]]:
+        """Lọc các bài viết đã qua LLM có độ nhạy thời gian khẩn cấp (`urgent` hoặc `today`).
 
         Args:
             limit: Số bài viết tối đa.
+            urgent_only: Khi True, chỉ lấy bài `urgent`/`urg` thay vì gộp cả `today`.
 
         Returns:
-            Danh sách bài viết có time_sensitivity trong ('urg', 'today', 'urgent').
+            Danh sách bài viết cấp thiết sắp ưu tiên `is_urgent` trước, mới nhất trước.
         """
-        sql = """
+        pred = "is_urgent" if urgent_only else "is_hot"
+        sql = f"""
             SELECT article_id, published_at, title, symbols, summary, key_points, implication,
-                   sentiment, time_sensitivity, source_domain
+                   sentiment, time_sensitivity, is_urgent, source_domain
             FROM articles
-            WHERE is_hot
-            ORDER BY published_at DESC
+            WHERE is_enriched AND {pred}
+            ORDER BY is_urgent DESC, published_at DESC
             LIMIT ?
         """
         return self._rows(sql, [limit])
 
-    def query_sector_pulse(self) -> list[dict[str, Any]]:
-        """Thống kê tổng số tin tức và phân bổ sắc thái của toàn thị trường 14 ngày gần nhất.
+    def query_sector_pulse(self, days: int = 14) -> list[dict[str, Any]]:
+        """Thống kê tổng số tin tức đã làm giàu và phân bổ sắc thái toàn thị trường theo phiên.
+
+        Args:
+            days: Số phiên/ngày gần nhất trả về.
 
         Returns:
-            Danh sách thống kê số lượng bài pos, neg, neu theo ngày.
+            Danh sách thống kê số lượng bài pos, neg, neu theo phiên giao dịch.
         """
         sql = """
             SELECT
-                strftime(pub_date, '%Y-%m-%d') AS trade_date,
+                strftime(trade_date, '%Y-%m-%d') AS trade_date,
                 count(*) AS total_articles,
                 count(CASE WHEN sent_score = 1 THEN 1 END) AS pos_count,
                 count(CASE WHEN sent_score = -1 THEN 1 END) AS neg_count,
                 count(CASE WHEN sent_score = 0 THEN 1 END) AS neu_count
             FROM articles
+            WHERE is_enriched
             GROUP BY 1
             ORDER BY 1 DESC
-            LIMIT 14
+            LIMIT ?
         """
-        return self._rows(sql)
+        return self._rows(sql, [int(days)])
 
     def query_custom_sql(self, sql: str) -> list[dict[str, Any]]:
-        """Thực thi câu lệnh SQL DuckDB tùy biến chỉ đọc.
+        """Thực thi câu lệnh SQL DuckDB tùy biến chỉ đọc trên các view nội bộ.
 
         Có thể dùng `{articles}` (OBT gốc) hoặc trực tiếp các view `articles`, `article_entities`.
 
         Args:
-            sql: Câu lệnh SQL.
+            sql: Câu lệnh SQL SELECT/WITH đơn lẻ.
 
         Returns:
             Danh sách kết quả dạng từ điển.
 
         Raises:
-            ValueError: Nếu câu lệnh chứa từ khóa ghi/xóa dữ liệu hoặc truy cập ngoài.
+            ValueError: Nếu câu lệnh không hợp lệ, chứa từ khóa ghi/xóa hoặc đọc tệp ngoài.
         """
-        m_kw = _FORBIDDEN_SQL_KW_RE.search(sql)
-        if m_kw:
-            raise ValueError(
-                f"Chỉ cho phép truy vấn đọc dữ liệu, cấm từ khóa: {m_kw.group(1).upper()}"
-            )
-        m_fn = _FORBIDDEN_SQL_FN_RE.search(sql)
-        if m_fn:
-            raise ValueError(
-                f"Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm hàm đọc tệp ngoài: {m_fn.group(1).upper()}"
-            )
-
+        _validate_readonly_sql(sql)
         resolved = sql.replace("{articles}", "raw_articles").replace("{entities}", "article_entities")
         return self._rows(resolved)
 
     def lookup_entities(self, text: str, limit: int = 20) -> list[dict[str, Any]]:
-        """Tìm mã thực thể có chứa chuỗi `text` để analyst chọn đúng đối tượng.
+        """Tìm mã thực thể không phân biệt dấu thanh theo chuỗi `text`.
 
         Args:
-            text: Chuỗi cần tìm (không phân biệt hoa thường, khoảng trắng đổi thành `_`).
+            text: Chuỗi cần tìm (có dấu hoặc không dấu; khoảng trắng đổi thành `_`).
             limit: Số dòng tối đa.
 
         Returns:
             Danh sách `entity_id`, `kind`, `n_articles`, `last_date`.
         """
-        pattern = f"%{text.strip().upper().replace(' ', '_')}%"
+        raw_pat = f"%{text.strip().upper().replace(' ', '_')}%"
+        fold_pat = f"%{_fold_vn(text).upper().replace(' ', '_')}%"
         return self._rows("""
             SELECT e.entity_id, e.kind, count(*) AS n_articles, max(a.pub_date) AS last_date
             FROM article_entities e JOIN articles a USING (article_id)
-            WHERE e.entity_id LIKE ?
+            WHERE e.entity_id LIKE ? OR e.entity_id LIKE ?
             GROUP BY 1, 2 ORDER BY n_articles DESC LIMIT ?
-        """, [pattern, limit])
+        """, [raw_pat, fold_pat, limit])
 
     def timeline(self, target: str, date_from: str | None = None, date_to: str | None = None,
                  days: int = 90, grain: str = "week", keywords: list[str] | None = None,
@@ -1245,9 +1567,17 @@ class NewsLakehouseClient:
         stories = self._stories(where, params)
         total = len(stories)
         if total > max_stories:
-            keep = sorted(stories, key=lambda s: (-s["n_sources"], not s["is_hot"],
-                                                  s["first_published"]))[:max_stories]
-            stories = sorted(keep, key=lambda s: s["first_published"])
+            indexed = list(enumerate(stories))
+            keep = sorted(
+                indexed,
+                key=lambda pair: (
+                    -pair[1].get("n_independent_sources", pair[1]["n_sources"]),
+                    not pair[1].get("is_urgent", False),
+                    not pair[1]["is_hot"],
+                    -pair[0],
+                ),
+            )[:max_stories]
+            stories = sorted((pair[1] for pair in keep), key=lambda s: s["first_published"])
         peak = max(periods, key=lambda p: p["n_articles"]) if periods else None
         rng = self.data_range()
         return {
@@ -1281,36 +1611,58 @@ class NewsLakehouseClient:
         return [r["entity_id"] for r in rows]
 
     def event_window(self, target: str, on: str, before: int = 3, after: int = 2,
-                     related: bool = True, max_related: int = 15) -> dict[str, Any]:
-        """Gom tin quanh một ngày biến động giá để giải thích nguyên nhân.
+                     related: bool = True, max_related: int = 15,
+                     basis: str = "trade_date") -> dict[str, Any]:
+        """Gom tin quanh một phiên biến động giá để đối chiếu thông tin đồng thời điểm.
 
         Args:
-            target: Mã cổ phiếu hoặc đối tượng.
-            on: Ngày biến động (`YYYY-MM-DD`).
+            target: Mã cổ phiếu hoặc đối tượng (hỗ trợ nhiều mã phân tách dấu phẩy).
+            on: Ngày/phiên biến động (`YYYY-MM-DD`).
             before: Số ngày lịch trước ngày biến động.
             after: Số ngày lịch sau ngày biến động.
             related: Có lấy thêm tin ngành và vĩ mô cùng cửa sổ hay không.
             max_related: Số story liên quan tối đa mỗi nhóm.
+            basis: `trade_date` (phiên giao dịch: sau 14:45 ICT và ngày nghỉ sang phiên kế) hoặc `pub_date`.
 
         Returns:
             Từ điển `target`, `window`, `direct`, `sector_entities`, `sector`, `macro`,
-            `no_direct_news`. Mỗi story có `offset_days` so với ngày biến động.
+            `no_direct_news`. Mỗi story có `offset_days` so với phiên biến động.
         """
+        if basis not in ("trade_date", "pub_date"):
+            raise ValueError("basis phải là trade_date hoặc pub_date")
+        col = basis
         day = _to_date(on)
         start, end = day - timedelta(days=before), day + timedelta(days=after)
         sel = self.resolve_target(target)
         clause, params = self._match_clause(sel)
-        direct = self._stories(f"{clause} AND a.pub_date BETWEEN ? AND ?", params + [start, end])
+        direct = self._stories(f"{clause} AND a.{col} BETWEEN ? AND ?", params + [start, end])
         direct_keys = {s["story_key"] for s in direct}
+
+        holidays = self.calendar["holidays"]
+
+        def _next_session(d: date) -> date:
+            cur = d
+            while cur.weekday() >= 5 or cur in holidays:
+                cur = cur + timedelta(days=1)
+            return cur
 
         def _offset(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for r in rows:
-                r["offset_days"] = (_to_date(r["first_published"]) - day).days
+                pub_str = str(r["first_published"] or "")
+                pub_d = _to_date(pub_str)
+                if basis == "trade_date" and pub_d is not None:
+                    if len(pub_str) >= 16 and pub_str[11:16] >= ATC_CUTOFF:
+                        pub_d = pub_d + timedelta(days=1)
+                    eff_d = _next_session(pub_d)
+                    r["session_date"] = eff_d
+                    r["offset_days"] = (eff_d - day).days
+                else:
+                    r["offset_days"] = (pub_d - day).days if pub_d else 0
             return rows
 
         out: dict[str, Any] = {
             "target": sel,
-            "window": {"event_date": day, "from": start, "to": end},
+            "window": {"event_date": day, "from": start, "to": end, "basis": basis},
             "direct": _offset(direct),
             "no_direct_news": not direct,
             "sector_entities": [],
@@ -1325,42 +1677,46 @@ class NewsLakehouseClient:
             ph = ", ".join("?" for _ in sectors)
             rows = self._stories(
                 f"a.article_id IN (SELECT article_id FROM article_entities WHERE entity_id IN ({ph})) "
-                f"AND a.pub_date BETWEEN ? AND ?",
-                sectors + [start, end], order="n_sources DESC, first_published")
+                f"AND a.{col} BETWEEN ? AND ?",
+                sectors + [start, end], order="n_independent_sources DESC, first_published")
             out["sector"] = _offset([r for r in rows if r["story_key"] not in direct_keys][:max_related])
         kinds = ", ".join(f"'{k}'" for k in MACRO_KINDS)
         rows = self._stories(
             f"a.article_id IN (SELECT article_id FROM article_entities WHERE kind IN ({kinds})) "
-            f"AND a.is_hot AND a.pub_date BETWEEN ? AND ?",
-            [day - timedelta(days=1), day], order="n_sources DESC, first_published")
+            f"AND a.is_hot AND a.{col} BETWEEN ? AND ?",
+            [day - timedelta(days=1), day], order="n_independent_sources DESC, first_published")
         out["macro"] = _offset([r for r in rows if r["story_key"] not in direct_keys][:max_related])
         return out
 
     def buzz(self, on: str | None = None, lookback: int = 20, kind: str = "TICKER",
              top: int = 10, min_articles: int = BUZZ_MIN_ARTICLES, z_min: float = 2.0,
-             universe: str | None = None) -> dict[str, Any]:
+             universe: str | None = None, basis: str = "trade_date") -> dict[str, Any]:
         """Xếp hạng thực thể có lượng tin đột biến so với mức nền của chính nó.
 
-        Mức nền là `lookback` ngày có dữ liệu liền trước (ngày thiếu tin của thực thể tính là 0).
-        Khi ngày xét nằm sau mốc đổi chế độ gán thực thể (`config/regimes.json`), mức nền chỉ lấy
-        các ngày từ mốc đó. `z = (n_today - mean) / max(sd, 0.5, sqrt(mean + 1))`; thành phần
-        `sqrt(mean + 1)` là độ lệch Poisson có làm trơn, chặn z ảo khi mức nền gần 0. Cờ đột biến
-        chỉ bật khi mức nền có ít nhất `BUZZ_MIN_BASELINE_DAYS` ngày.
+        Mức nền là `lookback` phiên/ngày có dữ liệu đã làm giàu liền trước (ngày thiếu tin của thực
+        thể tính là 0). Khi ngày xét nằm sau mốc đổi chế độ gán thực thể (`config/regimes.json`),
+        mức nền chỉ lấy các ngày từ mốc đó. `z = (n_today - mean) / max(sd, 0.5, sqrt(mean + 1))`;
+        kèm `share_today` và `mean_share` (tỷ trọng trên tổng tin đã làm giàu của phiên) để chuẩn
+        hoá biến động quy mô thu thập.
 
         Args:
-            on: Ngày xét; mặc định ngày mới nhất có dữ liệu.
-            lookback: Số ngày có dữ liệu làm mức nền.
+            on: Ngày/phiên xét; mặc định ngày mới nhất có dữ liệu.
+            lookback: Số phiên/ngày có dữ liệu làm mức nền.
             kind: Loại thực thể (`TICKER`, `IND_GICS3`, `MACRO_THEME`... hoặc `ALL`).
             top: Số dòng trả về.
-            min_articles: Số bài tối thiểu trong ngày để được xét.
+            min_articles: Số bài tối thiểu trong phiên để được xét.
             z_min: Ngưỡng gắn cờ đột biến.
             universe: Tên rổ trong `config/universes.json` (ví dụ `vn30`) để giới hạn mã xét.
+            basis: `trade_date` (phiên giao dịch) hoặc `pub_date` (ngày đăng).
 
         Returns:
             Từ điển `as_of`, `baseline`, `rows` (mỗi dòng có `z`, `flag`, `n_today`, `mean_n`,
-            `hot_share`, `net_sent`, `base_sent`, `sent_delta`, `n_sources`, `n_stories`,
-            `top_titles`).
+            `share_today`, `mean_share`, `share_ratio`, `urgent_share`, `hot_share`, `net_sent`,
+            `base_sent`, `sent_delta`, `n_sources`, `n_stories`, `top_titles`).
         """
+        if basis not in ("trade_date", "pub_date"):
+            raise ValueError("basis phải là trade_date hoặc pub_date")
+        col = basis
         self._materialize()
         day = self._as_of(on)
         kind_filter = "" if kind.upper() == "ALL" else "AND e.kind = ?"
@@ -1370,11 +1726,19 @@ class NewsLakehouseClient:
             kind_filter += f" AND e.entity_id IN ({', '.join('?' for _ in members)})"
             kind_params.extend(members)
         base_from = self.regime_from if self.regime_from and day >= self.regime_from else None
-        base_filter = "AND pub_date >= ?" if base_from else ""
+        base_filter = f"AND {col} >= ?" if base_from else ""
         base_params: list[Any] = [base_from] if base_from else []
+        day_total_row = self._rows(
+            f"SELECT count(DISTINCT article_id) AS n FROM articles WHERE is_enriched AND {col} = ?",
+            [day],
+        )[0]
+        day_total = int(day_total_row["n"] or 0)
         rows = self._rows(f"""
             WITH days AS (
-                SELECT DISTINCT pub_date AS d FROM articles WHERE pub_date < ? {base_filter}
+                SELECT {col} AS d, count(DISTINCT article_id) AS day_n
+                FROM articles
+                WHERE is_enriched AND {col} < ? {base_filter}
+                GROUP BY 1
                 ORDER BY d DESC LIMIT ?
             ),
             today AS (
@@ -1383,38 +1747,46 @@ class NewsLakehouseClient:
                        count(DISTINCT a.story_key) AS n_stories,
                        count(DISTINCT a.source_domain) AS n_sources,
                        round(avg(a.sent_score), 3) AS net_sent,
+                       round(avg(CASE WHEN a.is_urgent THEN 1.0 ELSE 0.0 END), 3) AS urgent_share,
                        round(avg(CASE WHEN a.is_hot THEN 1.0 ELSE 0.0 END), 3) AS hot_share
                 FROM article_entities e JOIN articles a USING (article_id)
-                WHERE a.pub_date = ? {kind_filter}
+                WHERE a.is_enriched AND a.{col} = ? {kind_filter}
                 GROUP BY 1 HAVING count(DISTINCT a.article_id) >= ?
             ),
             base_counts AS (
-                SELECT e.entity_id, a.pub_date AS d, count(DISTINCT a.article_id) AS n,
+                SELECT e.entity_id, a.{col} AS d, count(DISTINCT a.article_id) AS n,
                        sum(a.sent_score) AS s, count(a.sent_score) AS ns
                 FROM article_entities e JOIN articles a USING (article_id)
-                WHERE a.pub_date IN (SELECT d FROM days)
+                WHERE a.is_enriched
+                  AND a.{col} IN (SELECT d FROM days)
                   AND e.entity_id IN (SELECT entity_id FROM today)
                 GROUP BY 1, 2
             ),
             grid AS (
-                SELECT t.entity_id, coalesce(b.n, 0) AS n
+                SELECT t.entity_id,
+                       coalesce(b.n, 0) AS n,
+                       CASE WHEN days.day_n > 0 THEN coalesce(b.n, 0)::DOUBLE / days.day_n ELSE 0.0 END AS sh
                 FROM today t CROSS JOIN days
                 LEFT JOIN base_counts b ON b.entity_id = t.entity_id AND b.d = days.d
             ),
             stats AS (
-                SELECT entity_id, avg(n) AS mean_n, stddev_pop(n) AS sd_n FROM grid GROUP BY 1
+                SELECT entity_id,
+                       avg(n) AS mean_n,
+                       stddev_pop(n) AS sd_n,
+                       avg(sh) AS mean_share
+                FROM grid GROUP BY 1
             ),
             bsent AS (
                 SELECT entity_id, sum(s) / nullif(sum(ns), 0) AS base_sent FROM base_counts GROUP BY 1
             )
             SELECT t.*, round(s.mean_n, 2) AS mean_n, round(s.sd_n, 2) AS sd_n,
-                   round(b.base_sent, 3) AS base_sent
+                   round(s.mean_share, 4) AS mean_share, round(b.base_sent, 3) AS base_sent
             FROM today t
             LEFT JOIN stats s USING (entity_id)
             LEFT JOIN bsent b USING (entity_id)
         """, [day, *base_params, lookback, day, *kind_params, min_articles])
         n_base = self._rows(
-            f"SELECT count(DISTINCT pub_date) AS n FROM articles WHERE pub_date < ? {base_filter}",
+            f"SELECT count(DISTINCT {col}) AS n FROM articles WHERE is_enriched AND {col} < ? {base_filter}",
             [day, *base_params])[0]["n"]
         n_base = min(n_base, lookback)
         base_ok = n_base >= BUZZ_MIN_BASELINE_DAYS
@@ -1422,10 +1794,14 @@ class NewsLakehouseClient:
             mean = r["mean_n"] if r["mean_n"] is not None else 0.0
             sd = max(r["sd_n"] or 0.0, Z_SD_FLOOR, (mean + 1.0) ** 0.5)
             r["z"] = round((r["n_today"] - mean) / sd, 2) if n_base else None
+            r["share_today"] = round(r["n_today"] / day_total, 4) if day_total else None
+            r["share_ratio"] = _ratio(r["share_today"], r.get("mean_share"))
             r["sent_delta"] = (round(r["net_sent"] - r["base_sent"], 3)
                                if r["net_sent"] is not None and r["base_sent"] is not None else None)
             r["flag"] = base_ok and r["z"] is not None and r["z"] >= z_min
         warnings: list[str] = []
+        if day_total == 0:
+            warnings.append(f"Phiên {day} chưa ghi nhận bài viết đã làm giàu trong Lakehouse.")
         if base_from:
             warnings.append(f"Mức nền chỉ tính từ {base_from} (đổi chế độ gán thực thể).")
         if not base_ok:
@@ -1433,13 +1809,14 @@ class NewsLakehouseClient:
         rows.sort(key=lambda r: (r["z"] if r["z"] is not None else -1e9, r["n_today"]), reverse=True)
         rows = rows[:top]
         for r in rows:
-            r["top_titles"] = self._rows("""
-                SELECT arg_min(a.title, a.published_at) AS title,
+            r["top_titles"] = self._rows(f"""
+                SELECT arg_min(a.title, {_REP_ORDER_SQL}) AS title,
                        count(DISTINCT a.source_domain) AS n_sources,
-                       arg_min(a.sentiment, a.published_at) AS sentiment,
+                       arg_min(a.sentiment, {_REP_ORDER_SQL}) AS sentiment,
+                       bool_or(a.is_urgent) AS is_urgent,
                        bool_or(a.is_hot) AS is_hot
                 FROM articles a
-                WHERE a.pub_date = ? AND a.article_id IN
+                WHERE a.is_enriched AND a.{col} = ? AND a.article_id IN
                       (SELECT article_id FROM article_entities WHERE entity_id = ?)
                 GROUP BY a.story_key ORDER BY n_sources DESC LIMIT 3
             """, [day, r["entity_id"]])
@@ -1447,15 +1824,16 @@ class NewsLakehouseClient:
             "as_of": day,
             "baseline": {"days_used": n_base, "days_target": lookback,
                          "sufficient": n_base >= lookback, "z_sd_floor": Z_SD_FLOOR,
+                         "basis": basis, "day_total_articles": day_total,
                          "regime_from": base_from, "warnings": warnings},
             "params": {"kind": kind.upper(), "min_articles": min_articles, "z_min": z_min,
-                       "universe": universe, "universe_info": self.universe_info(universe)},
+                       "basis": basis, "universe": universe, "universe_info": self.universe_info(universe)},
             "rows": rows,
         }
 
     def _series_rows(self, clause: str, cparams: list[Any], col: str, s: date, e: date,
                      g: str) -> list[dict[str, Any]]:
-        """Thống kê sắc thái theo kỳ `g` (`day`/`week`) gom theo cột ngày `col`.
+        """Thống kê sắc thái của bài đã làm giàu theo kỳ `g` (`day`/`week`) gom theo cột ngày `col`.
 
         Args:
             clause: Mệnh đề WHERE chọn bài (bí danh `a`).
@@ -1466,7 +1844,7 @@ class NewsLakehouseClient:
             g: Độ hạt `day` hoặc `week`.
 
         Returns:
-            Danh sách dòng theo kỳ có `n_articles`, `pos`, `neg`, `neu`, `net_sent`, `hot*`.
+            Danh sách dòng theo kỳ có `n_articles`, `pos`, `neg`, `neu`, `net_sent`, `urgent*`, `hot*`.
         """
         return self._rows(f"""
             SELECT date_trunc('{g}', a.{col})::DATE AS period,
@@ -1475,11 +1853,15 @@ class NewsLakehouseClient:
                    count(*) FILTER (WHERE a.sent_score = -1) AS neg,
                    count(*) FILTER (WHERE a.sent_score = 0) AS neu,
                    round(avg(a.sent_score), 3) AS net_sent,
+                   count(*) FILTER (WHERE a.is_urgent) AS urgent,
+                   count(*) FILTER (WHERE a.is_urgent AND a.sent_score = 1) AS urgent_pos,
+                   count(*) FILTER (WHERE a.is_urgent AND a.sent_score = -1) AS urgent_neg,
+                   round(avg(a.sent_score) FILTER (WHERE a.is_urgent), 3) AS urgent_net_sent,
                    count(*) FILTER (WHERE a.is_hot) AS hot,
                    count(*) FILTER (WHERE a.is_hot AND a.sent_score = 1) AS hot_pos,
                    count(*) FILTER (WHERE a.is_hot AND a.sent_score = -1) AS hot_neg,
                    round(avg(a.sent_score) FILTER (WHERE a.is_hot), 3) AS hot_net_sent
-            FROM articles a WHERE {clause} AND a.{col} >= ? AND a.pub_date <= ?
+            FROM articles a WHERE a.is_enriched AND {clause} AND a.{col} >= ? AND a.pub_date <= ?
             GROUP BY 1 ORDER BY 1
         """, cparams + [s, e])
 
@@ -1532,7 +1914,7 @@ class NewsLakehouseClient:
                     SELECT date_trunc('{g}', a.{col})::DATE AS period, a.story_key,
                            avg(a.sent_score) AS s, max(a.urgency_w) AS w,
                            count(DISTINCT a.source_domain) AS ns
-                    FROM articles a WHERE {clause} AND a.{col} >= ? AND a.pub_date <= ?
+                    FROM articles a WHERE a.is_enriched AND {clause} AND a.{col} >= ? AND a.pub_date <= ?
                     GROUP BY 1, 2
                 )
                 SELECT period, round(sum(s * w * ln(1 + ns)) / nullif(sum(w * ln(1 + ns)), 0), 3) AS eff
@@ -1563,11 +1945,13 @@ class NewsLakehouseClient:
                    count(*) FILTER (WHERE a.sent_score = 1) AS pos,
                    count(*) FILTER (WHERE a.sent_score = -1) AS neg,
                    round(avg(a.sent_score), 3) AS net_sent,
+                   count(*) FILTER (WHERE a.is_urgent) AS urgent,
                    count(*) FILTER (WHERE a.is_hot) AS hot
             FROM article_entities e JOIN articles a USING (article_id)
-            WHERE e.kind IN ({kinds}) AND {clause} AND a.pub_date BETWEEN ? AND ?
+            WHERE a.is_enriched AND e.kind IN ({kinds}) AND {clause} AND a.pub_date BETWEEN ? AND ?
             GROUP BY 1 ORDER BY n_articles DESC LIMIT ?
         """, cparams + [start, end, sectors_top])
+        rng = self.data_range()
         return {
             "scope": sel["label"] if sel else "Toàn thị trường",
             "window": {"from": start, "to": end, "grain": grain},
@@ -1578,9 +1962,11 @@ class NewsLakehouseClient:
             "sectors": sectors,
             "coverage": {"basis": basis, "universe": universe,
                          "universe_info": self.universe_info(universe),
-                         "dense_data_from": self.data_range().get("dense_data_from"),
+                         "enriched_only": True,
+                         "enriched_from": rng.get("enriched_from"),
+                         "dense_data_from": rng.get("dense_data_from"),
                          "history_starts_before_dense": _starts_before(
-                             hist_start, self.data_range().get("dense_data_from"))},
+                             hist_start, rng.get("dense_data_from"))},
         }
 
     @staticmethod
@@ -1615,13 +2001,23 @@ class NewsLakehouseClient:
         elif kind:
             targets = [r["entity_id"] for r in self._rows("""
                 SELECT e.entity_id, count(*) AS n FROM article_entities e JOIN articles a USING (article_id)
-                WHERE e.kind = ? AND a.pub_date BETWEEN ? AND ?
+                WHERE a.is_enriched AND e.kind = ? AND a.pub_date BETWEEN ? AND ?
                 GROUP BY 1 ORDER BY n DESC LIMIT ?
             """, [kind.upper(), day - timedelta(days=89), day, top])]
         else:
             targets = list(self.themes.keys())
-        data_from = self.data_range()["data_from"]
+        rng = self.data_range()
+        data_from = rng.get("enriched_from") or rng["data_from"]
         regime = self.regime_from if self.regime_from and day >= self.regime_from else None
+        d7, d30, d90 = day - timedelta(days=6), day - timedelta(days=29), day - timedelta(days=89)
+        tot_win = self._rows("""
+            SELECT
+                count(*) FILTER (WHERE pub_date >= ?) AS tot7,
+                count(*) FILTER (WHERE pub_date >= ?) AS tot30,
+                count(*) AS tot90
+            FROM articles
+            WHERE is_enriched AND pub_date BETWEEN ? AND ?
+        """, [d7, d30, d90, day])[0]
         rows = []
         for t in targets:
             sel = self.resolve_target(t)
@@ -1631,7 +2027,6 @@ class NewsLakehouseClient:
                 clause += " AND a.pub_date >= ?"
                 params = params + [regime]
                 t_from = max(data_from, regime) if data_from else regime
-            d7, d30 = day - timedelta(days=6), day - timedelta(days=29)
             r = self._rows(f"""
                 SELECT
                     count(*) FILTER (WHERE a.pub_date >= ?) AS n7,
@@ -1642,14 +2037,19 @@ class NewsLakehouseClient:
                     round(avg(a.sent_score) FILTER (WHERE a.pub_date >= ?), 3) AS net_sent30,
                     max(a.pub_date) AS last_date
                 FROM articles a
-                WHERE {clause} AND a.pub_date BETWEEN ? AND ?
-            """, [d7, d30, d7, d7, d30] + params + [day - timedelta(days=89), day])[0]
+                WHERE a.is_enriched AND {clause} AND a.pub_date BETWEEN ? AND ?
+            """, [d7, d30, d7, d7, d30] + params + [d90, day])[0]
             eff7, eff30, eff90 = (self._effective_days(day, n, t_from) for n in (7, 30, 90))
             rate7 = r["n7"] / eff7 if eff7 else None
             rate30 = r["n30"] / eff30 if eff30 else None
             rate90 = r["n90"] / eff90 if eff90 else None
             m7_30 = _ratio(rate7, rate30) if eff30 > eff7 else None
             m30_90 = _ratio(rate30, rate90) if eff90 > eff30 else None
+            sh7 = (r["n7"] / tot_win["tot7"]) if tot_win["tot7"] else None
+            sh30 = (r["n30"] / tot_win["tot30"]) if tot_win["tot30"] else None
+            sh90 = (r["n90"] / tot_win["tot90"]) if tot_win["tot90"] else None
+            share_m7_30 = _ratio(sh7, sh30) if eff30 > eff7 else None
+            share_m30_90 = _ratio(sh30, sh90) if eff90 > eff30 else None
             if eff30 <= eff7:
                 state = "Chưa đủ lịch sử"
             elif r["n90"] < 3:
@@ -1668,38 +2068,41 @@ class NewsLakehouseClient:
             else:
                 prim_sql, prim_params = "0", []
             latest = self._rows(f"""
-                SELECT arg_min(a.title, a.published_at) AS title, min(a.published_at) AS published_at,
+                SELECT arg_min(a.title, {_REP_ORDER_SQL}) AS title, min(a.published_at) AS published_at,
                        count(DISTINCT a.source_domain) AS n_sources,
-                       {prim_sql} AS primary_match, bool_or(a.is_hot) AS is_hot
-                FROM articles a WHERE {clause} AND a.pub_date BETWEEN ? AND ?
+                       {prim_sql} AS primary_match, bool_or(a.is_urgent) AS is_urgent, bool_or(a.is_hot) AS is_hot
+                FROM articles a WHERE a.is_enriched AND {clause} AND a.pub_date BETWEEN ? AND ?
                 GROUP BY a.story_key
-                ORDER BY primary_match DESC, is_hot DESC, n_sources DESC, published_at DESC LIMIT 3
-            """, prim_params + params + [day - timedelta(days=6), day])
+                ORDER BY primary_match DESC, is_urgent DESC, is_hot DESC, n_sources DESC, published_at DESC LIMIT 3
+            """, prim_params + params + [d7, day])
             row = {"theme": t, "label": sel["label"], "mode": sel["mode"], **r,
-                   "m7_30": m7_30, "m30_90": m30_90, "state": state, "top_titles_7d": latest}
+                   "m7_30": m7_30, "m30_90": m30_90,
+                   "share_m7_30": share_m7_30, "share_m30_90": share_m30_90,
+                   "state": state, "top_titles_7d": latest}
             if t_from != data_from:
                 row["regime_from"] = t_from
             rows.append(row)
         rows.sort(key=lambda x: (x["m7_30"] if x["m7_30"] is not None else -1, x["n7"]), reverse=True)
         rows = rows[:top]
-        rng = self.data_range()
-        span = (rng["data_to"] - rng["data_from"]).days + 1 if rng["data_from"] else 0
+        span = (rng["data_to"] - data_from).days + 1 if data_from and rng["data_to"] else 0
+        before_dense = _starts_before(d90, rng.get("dense_data_from"))
         return {"as_of": day,
-                "coverage": {"data_from": rng["data_from"], "data_to": rng["data_to"],
-                             "span_days": span, "sufficient_for_90d": span >= 90,
+                "coverage": {"data_from": rng["data_from"], "enriched_from": data_from,
+                             "data_to": rng["data_to"],
+                             "span_days": span,
+                             "sufficient_for_90d": bool(span >= 90 and not before_dense),
                              "dense_data_from": rng.get("dense_data_from"),
-                             "window_starts_before_dense": _starts_before(day - timedelta(days=89),
-                                                                          rng.get("dense_data_from")),
+                             "window_starts_before_dense": before_dense,
                              "entity_regime_from": regime},
                 "rows": rows}
 
     def cooccur(self, target: str, days: int = 365, as_of: str | None = None,
                 kinds: list[str] | None = None, top: int = 15,
-                keywords: list[str] | None = None) -> dict[str, Any]:
-        """Liệt kê thực thể thường xuất hiện cùng đối tượng, kèm độ nâng (lift) so với nền.
+                keywords: list[str] | None = None, min_support: int = 3) -> dict[str, Any]:
+        """Liệt kê thực thể thường xuất hiện cùng đối tượng, kèm độ nâng (lift) chuẩn hoá.
 
-        `lift = (n_co / n_target) / (n_entity / n_all)`; lift > 1 nghĩa là thực thể xuất hiện
-        cùng đối tượng nhiều hơn mức trung bình của nó.
+        `lift = (n_co / n_target) / (n_entity / n_entity_articles)` tính trên tập bài đã làm giàu
+        có gắn ít nhất một thực thể để tránh phóng đại lift do bài thiếu thực thể.
 
         Args:
             target: Đối tượng gốc (sự kiện, chủ đề, thực thể địa chính trị, ngành, mã).
@@ -1708,9 +2111,10 @@ class NewsLakehouseClient:
             kinds: Loại thực thể cần liệt kê; mặc định `TICKER` và `IND_GICS3`.
             top: Số dòng tối đa mỗi loại.
             keywords: Từ khoá thu hẹp đối tượng gốc.
+            min_support: Số bài đồng xuất hiện tối thiểu (`n_co >= min_support`).
 
         Returns:
-            Từ điển `target`, `window`, `n_target_articles`, `by_kind` (loại -> danh sách dòng).
+            Từ điển `target`, `window`, `n_target_articles`, `n_entity_articles`, `by_kind`.
         """
         self._materialize()
         day = self._as_of(as_of)
@@ -1718,17 +2122,26 @@ class NewsLakehouseClient:
         kinds = [k.upper() for k in (kinds or ["TICKER", "IND_GICS3"])]
         sel = self.resolve_target(target)
         clause, params = self._match_clause(sel, keywords)
-        n_all = self._rows("SELECT count(*) AS n FROM articles WHERE pub_date BETWEEN ? AND ?",
-                           [start, day])[0]["n"]
-        n_target = self._rows(f"SELECT count(*) AS n FROM articles a WHERE {clause} "
-                              f"AND a.pub_date BETWEEN ? AND ?", params + [start, day])[0]["n"]
+        n_all = self._rows(
+            "SELECT count(DISTINCT e.article_id) AS n "
+            "FROM article_entities e JOIN articles a USING (article_id) "
+            "WHERE a.is_enriched AND a.pub_date BETWEEN ? AND ?",
+            [start, day],
+        )[0]["n"]
+        n_target = self._rows(
+            f"SELECT count(DISTINCT a.article_id) AS n FROM articles a "
+            f"WHERE a.is_enriched AND {clause} AND a.pub_date BETWEEN ? AND ? "
+            f"AND a.article_id IN (SELECT article_id FROM article_entities)",
+            params + [start, day],
+        )[0]["n"]
         exclude = sel["entities"] or ["__none__"]
         ph = ", ".join("?" for _ in exclude)
         by_kind: dict[str, list[dict[str, Any]]] = {}
         for k in kinds:
             rows = self._rows(f"""
                 WITH hit AS (
-                    SELECT a.* FROM articles a WHERE {clause} AND a.pub_date BETWEEN ? AND ?
+                    SELECT a.* FROM articles a
+                    WHERE a.is_enriched AND {clause} AND a.pub_date BETWEEN ? AND ?
                 ),
                 co AS (
                     SELECT e.entity_id, count(*) AS n_co, count(DISTINCT h.story_key) AS n_stories,
@@ -1737,26 +2150,28 @@ class NewsLakehouseClient:
                     FROM hit h JOIN article_entities e USING (article_id)
                     WHERE e.kind = ? AND e.entity_id NOT IN ({ph})
                     GROUP BY 1
+                    HAVING count(*) >= ?
                 ),
                 base AS (
                     SELECT e.entity_id, count(*) AS n_entity
                     FROM article_entities e JOIN articles a USING (article_id)
-                    WHERE e.kind = ? AND a.pub_date BETWEEN ? AND ?
+                    WHERE a.is_enriched AND e.kind = ? AND a.pub_date BETWEEN ? AND ?
                     GROUP BY 1
                 )
                 SELECT co.*, base.n_entity FROM co JOIN base USING (entity_id)
                 ORDER BY n_co DESC LIMIT ?
-            """, params + [start, day, k, *exclude, k, start, day, top])
+            """, params + [start, day, k, *exclude, int(min_support), k, start, day, top])
             for r in rows:
                 r["lift"] = (round((r["n_co"] / n_target) / (r["n_entity"] / n_all), 2)
                              if n_target and n_all and r["n_entity"] else None)
             by_kind[k] = rows
-        return {"target": sel, "window": {"from": start, "to": day},
-                "n_target_articles": n_target, "n_all_articles": n_all, "by_kind": by_kind}
+        return {"target": sel, "window": {"from": start, "to": day, "min_support": int(min_support)},
+                "n_target_articles": n_target, "n_entity_articles": n_all,
+                "n_all_articles": n_all, "by_kind": by_kind}
 
     def brief(self, on: str | None = None, watchlist: list[str] | None = None,
               lookback_days: int = 1, top_spread: int = 10, top_macro: int = 12) -> dict[str, Any]:
-        """Dựng gói dữ liệu bản tin sáng ba tầng: watchlist, vĩ mô, tin lan toả nhất.
+        """Dựng gói dữ liệu bản tin sáng ba tầng từ các bài đã làm giàu: watchlist, vĩ mô, tin lan toả.
 
         Args:
             on: Ngày bản tin; mặc định ngày mới nhất có dữ liệu.
@@ -1766,9 +2181,7 @@ class NewsLakehouseClient:
             top_macro: Số story vĩ mô.
 
         Returns:
-            Từ điển `as_of`, `window`, `watchlist` (đối tượng -> stories), `macro`, `spread`,
-            `buzz`. Tầng `macro` gồm mọi story có thực thể vĩ mô vai trò `primary` nguồn `BOTH` hoặc
-            `LLM_ONLY`, kể cả khi bài đồng thời nhắc mã cổ phiếu.
+            Từ điển `as_of`, `window`, `cutoff`, `watchlist`, `macro`, `spread`, `buzz`.
         """
         self._materialize()
         day = self._as_of(on)
@@ -1778,20 +2191,31 @@ class NewsLakehouseClient:
         for t in watchlist or []:
             sel = self.resolve_target(t)
             clause, params = self._match_clause(sel)
-            wl[sel["label"]] = self._stories(f"{clause} AND a.pub_date BETWEEN ? AND ?", params + win,
-                                             order="is_hot DESC, n_sources DESC, first_published DESC")
+            wl[sel["label"]] = self._stories(
+                f"a.is_enriched AND {clause} AND a.pub_date BETWEEN ? AND ?",
+                params + win,
+                order="is_urgent DESC, is_hot DESC, n_independent_sources DESC, first_published DESC",
+            )
         kinds = ", ".join(f"'{k}'" for k in MACRO_KINDS)
         macro = self._stories(
-            f"a.article_id IN (SELECT article_id FROM article_entities_all "
+            f"a.is_enriched AND a.article_id IN (SELECT article_id FROM article_entities_all "
             f"WHERE kind IN ({kinds}) AND role = 'primary' AND provenance IN ('BOTH', 'LLM_ONLY')) "
             f"AND a.pub_date BETWEEN ? AND ?",
-            win, order="is_hot DESC, n_sources DESC, first_published DESC", limit=top_macro)
-        spread = [s for s in self._stories("a.pub_date BETWEEN ? AND ?", win,
-                                           order="n_sources DESC, n_articles DESC, first_published",
-                                           limit=top_spread * 2)
-                  if s["n_sources"] >= 2][:top_spread]
+            win,
+            order="is_urgent DESC, is_hot DESC, n_independent_sources DESC, first_published DESC",
+            limit=top_macro,
+        )
+        spread = [
+            s for s in self._stories(
+                "a.is_enriched AND a.pub_date BETWEEN ? AND ?",
+                win,
+                order="n_independent_sources DESC, n_sources DESC, n_articles DESC, first_published",
+                limit=top_spread * 2,
+            )
+            if s["n_sources"] >= 2
+        ][:top_spread]
         buzz = self.buzz(on=str(day), top=5)
-        return {"as_of": day, "window": {"from": start, "to": day},
+        return {"as_of": day, "window": {"from": start, "to": day}, "cutoff": self.cutoff,
                 "watchlist": wl, "macro": macro, "spread": spread,
                 "buzz": {"baseline": buzz["baseline"], "rows": [r for r in buzz["rows"] if r["flag"]]}}
 
@@ -1846,6 +2270,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="action", required=True)
 
     sub.add_parser("status", help="Kiểm tra độ tươi dữ liệu và số lượng bài")
+    sub.add_parser("check-env", help="Kiểm tra trình thông dịch Python, duckdb và đường dẫn Lakehouse")
 
     rr = sub.add_parser("request-refresh", help="Ghi tín hiệu yêu cầu làm tươi ưu tiên vào ops.db")
     rr.add_argument("--target", required=True, help="Mã cổ phiếu hoặc chủ đề cần ưu tiên")
@@ -1862,9 +2287,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     u_p = sub.add_parser("urgent", help="Lọc tin tức khẩn cấp (urgent, today)")
     u_p.add_argument("--limit", type=int, default=20, help="Số bài tối đa")
+    u_p.add_argument("--urgent-only", action="store_true", help="Chỉ lấy bài urgent/urg, không gộp today")
     u_p.add_argument("--json", action="store_true", help="Xuất dạng JSON")
 
-    s_p = sub.add_parser("sector", help="Thống kê sắc thái thị trường 14 ngày")
+    s_p = sub.add_parser("sector", help="Thống kê sắc thái thị trường 14 phiên gần nhất")
+    s_p.add_argument("--days", type=int, default=14, help="Số phiên trả về")
     s_p.add_argument("--json", action="store_true", help="Xuất dạng JSON")
 
     q_p = sub.add_parser("query", help="Chạy câu SQL DuckDB tùy biến")
@@ -1886,21 +2313,25 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("--keywords", help="Từ khoá thu hẹp, phân tách dấu phẩy")
     tl.add_argument("--max-stories", type=int, default=60)
 
-    w = sub.add_parser("window", help="Tin quanh một ngày biến động giá")
-    w.add_argument("--target", required=True)
-    w.add_argument("--date", required=True, help="Ngày biến động YYYY-MM-DD")
+    w = sub.add_parser("window", help="Tin quanh một phiên biến động giá")
+    w.add_argument("--target", required=True, help="Mã cổ phiếu (hỗ trợ nhiều mã cách dấu phẩy) hoặc đối tượng")
+    w.add_argument("--date", required=True, help="Ngày/phiên biến động YYYY-MM-DD")
     w.add_argument("--before", type=int, default=3)
     w.add_argument("--after", type=int, default=2)
+    w.add_argument("--basis", choices=["trade_date", "pub_date"], default="trade_date",
+                   help="Gom theo phiên giao dịch (sau 14:45 và ngày nghỉ sang phiên kế) hoặc ngày đăng")
     w.add_argument("--no-related", action="store_true", help="Bỏ tin ngành và vĩ mô")
 
     b = sub.add_parser("buzz", help="Thực thể có lượng tin đột biến")
-    b.add_argument("--date", help="Ngày xét YYYY-MM-DD")
+    b.add_argument("--date", help="Ngày/phiên xét YYYY-MM-DD")
     b.add_argument("--lookback", type=int, default=20)
     b.add_argument("--kind", default="TICKER", help="TICKER, IND_GICS3, MACRO_THEME, ... hoặc ALL")
     b.add_argument("--top", type=int, default=10)
     b.add_argument("--min-articles", type=int, default=BUZZ_MIN_ARTICLES)
     b.add_argument("--universe", help="Rổ mã trong config/universes.json (vn30, vn100)")
     b.add_argument("--z-min", type=float, default=2.0)
+    b.add_argument("--basis", choices=["trade_date", "pub_date"], default="trade_date",
+                   help="Gom theo phiên giao dịch hoặc ngày đăng")
 
     p = sub.add_parser("pulse", help="Tâm lý tin tức theo kỳ và phân vị lịch sử")
     p.add_argument("--to", dest="date_to")
@@ -1924,6 +2355,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--as-of")
     c.add_argument("--kinds", default="TICKER,IND_GICS3")
     c.add_argument("--top", type=int, default=15)
+    c.add_argument("--min-support", type=int, default=3, help="Số bài đồng xuất hiện tối thiểu")
     c.add_argument("--keywords", help="Từ khoá thu hẹp, phân tách dấu phẩy")
 
     br = sub.add_parser("brief", help="Gói dữ liệu bản tin sáng ba tầng")
@@ -1939,6 +2371,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     args = build_parser().parse_args(argv)
+
+    if args.action == "check-env":
+        diag = check_python_environment(args.root)
+        print(_dump(diag))
+        return 0 if diag["ok"] else 1
 
     if args.action == "request-refresh":
         try:
@@ -1974,7 +2411,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"--- Kết quả cho mã {args.symbol.upper()} ({len(results)} bài) ---")
                 print(_format_table(results, ["published_at", "title", "sentiment", "time_sensitivity"]))
         elif args.action == "urgent":
-            results = client.query_urgent(limit=args.limit)
+            results = client.query_urgent(limit=args.limit, urgent_only=bool(args.urgent_only))
             if args.json:
                 print(_dump(results))
             else:
@@ -1982,11 +2419,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(_format_table(results, ["published_at", "title", "symbols", "sentiment",
                                               "time_sensitivity"]))
         elif args.action == "sector":
-            results = client.query_sector_pulse()
+            results = client.query_sector_pulse(days=args.days)
             if args.json:
                 print(_dump(results))
             else:
-                print("--- Thống kê sắc thái thị trường theo ngày ---")
+                print("--- Thống kê sắc thái thị trường theo phiên ---")
                 print(_format_table(results, ["trade_date", "total_articles", "pos_count",
                                               "neg_count", "neu_count"]))
         elif args.action == "query":
@@ -2006,10 +2443,10 @@ def main(argv: list[str] | None = None) -> int:
                                         args.grain, _csv(args.keywords), args.max_stories)))
         elif args.action == "window":
             print(_dump(client.event_window(args.target, args.date, args.before, args.after,
-                                            related=not args.no_related)))
+                                            related=not args.no_related, basis=args.basis)))
         elif args.action == "buzz":
             print(_dump(client.buzz(args.date, args.lookback, args.kind, args.top,
-                                    args.min_articles, args.z_min, args.universe)))
+                                    args.min_articles, args.z_min, args.universe, basis=args.basis)))
         elif args.action == "pulse":
             print(_dump(client.sentiment_pulse(args.date_to, args.days, args.grain, args.target,
                                                args.history_days, basis=args.basis,
@@ -2018,7 +2455,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_dump(client.theme_trend(_csv(args.themes), args.kind, args.as_of, args.top)))
         elif args.action == "cooccur":
             print(_dump(client.cooccur(args.target, args.days, args.as_of, _csv(args.kinds),
-                                       args.top, _csv(args.keywords))))
+                                       args.top, _csv(args.keywords), min_support=args.min_support)))
         elif args.action == "brief":
             print(_dump(client.brief(args.date, _csv(args.watchlist), args.lookback_days)))
     except Exception as exc:

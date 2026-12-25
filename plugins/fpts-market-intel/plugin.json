@@ -1,13 +1,13 @@
 {
   "name": "fpts-market-intel",
-  "description": "Bộ công cụ khai phá dữ liệu tin tức tài chính FPTS cho các team Cơ bản, Thị trường/Kỹ thuật, Vĩ mô và Morning: dòng sự kiện theo mã, radar mã nóng tin, nhịp tâm lý, biên niên vĩ mô, câu chuyện đầu tư, tác động ngành và bản tin sáng từ News Lakehouse.",
-  "version": "1.1.0",
+  "description": "Bộ 6 kỹ năng phân tích tin tức tài chính theo sự kiện cho chuyên viên FPTS (Cơ bản, Thị trường/Kỹ thuật, Vĩ mô, Morning): dòng sự kiện & theo dõi cam kết, đối chiếu tin theo phiên giao dịch HOSE, radar đột biến tin & đà chủ đề, nhịp tâm lý, bản đồ liên đới ngành/cổ phiếu và bản tin sáng từ News Lakehouse.",
+  "version": "1.2.0",
   "suggestedPrompts": [
     "Tổng hợp dòng sự kiện của HPG trong 3 tháng qua",
-    "Mã nào đang nóng tin bất thường hôm nay?",
-    "Diễn biến tỷ giá và điều hành NHNN 6 tháng qua",
-    "Lập Morning Brief cho danh mục HPG, VCB, FPT, MWG",
-    "Câu chuyện đầu tư nào đang nóng lên tuần này?",
-    "Vì sao VHM biến động mạnh ngày 15/05?"
+    "So sánh dòng tin của HPG, HSG, NKG trong 60 ngày gần nhất",
+    "Hôm nay mã nào trong rổ VN30 đang nóng tin bất thường và câu chuyện đầu tư nào đang tăng tốc?",
+    "Tâm lý tin tức thị trường và ngành Ngân hàng 30 phiên qua đang ở phân vị nào?",
+    "Thuế quan Mỹ và biến động tỷ giá liên đới tới những ngành và mã nào?",
+    "Lập Morning Brief hôm nay cho danh mục HPG, VCB, FPT, MWG"
   ]
 }
