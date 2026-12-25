@@ -286,14 +286,22 @@ def _dispatch(cmd: str, args: list[str], ctl: Controller) -> Reply:
             return Reply("Cần mã đợt: /cancel W10011100")
         w = store.wave(args[0])
         if w and w["status"] in ("PARKED", "FAILED"):
-            # A stopped wave is cancelled immediately so its articles return to the queue with attempts refunded.
-            info = store.cancel_and_salvage_wave(
-                args[0],
-                reason="Người vận hành huỷ.",
-                refund_attempts=True,
-            )
-            store.emit("wave.cancelled", f"{args[0]}: người vận hành huỷ, nhả bài",
-                       actor="human", wave_id=args[0], data=info)
+            # Salvage completed batch work first when running inside OpsDaemon, then refund attempts.
+            steps = getattr(ctl, "steps", None)
+            if steps is not None and hasattr(steps, "salvage_parked_wave"):
+                info = steps.salvage_parked_wave(
+                    args[0],
+                    reason="Người vận hành huỷ.",
+                    refund_attempts=True,
+                )
+            else:
+                info = store.cancel_and_salvage_wave(
+                    args[0],
+                    reason="Người vận hành huỷ.",
+                    refund_attempts=True,
+                )
+                store.emit("wave.cancelled", f"{args[0]}: người vận hành huỷ, nhả bài",
+                           actor="human", wave_id=args[0], data=info)
             return Reply(
                 f"Đã huỷ {args[0]}; trả bài về hàng chờ (hoàn {info['refunded']} lượt thử)."
             )

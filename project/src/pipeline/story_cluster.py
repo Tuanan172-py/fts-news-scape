@@ -337,16 +337,21 @@ def make_doc(article_id: str, title: str, source: str, ts: float | None, text: s
 
 
 class _UF:
-    def __init__(self, items):
+    """Track disjoint sets with path compression for connected-component clustering."""
+
+    def __init__(self, items) -> None:
+        """Initialize each item in its own singleton set."""
         self.p = {i: i for i in items}
 
     def find(self, x):
+        """Return the root representative of `x` with path compression."""
         while self.p[x] != x:
             self.p[x] = self.p[self.p[x]]
             x = self.p[x]
         return x
 
-    def union(self, a, b):
+    def union(self, a, b) -> None:
+        """Merge the sets containing `a` and `b`."""
         ra, rb = self.find(a), self.find(b)
         if ra != rb:
             self.p[rb] = ra
@@ -433,6 +438,57 @@ def _same_series_other_issue(a: Doc, b: Doc) -> bool:
     return bool(a.series) and a.series == b.series and "#" in a.series
 
 
+_LEGAL_BOILERPLATE_PHRASES = (
+    "nghị quyết", "quyết định", "thông tư", "nghị định", "công văn", "tờ trình",
+    "công bố thông tin", "hội đồng quản trị", "đại hội đồng cổ đông",
+    "ủy ban nhân dân", "uỷ ban nhân dân", "thành phố", "tỉnh",
+    "ban hành", "thông qua", "phê duyệt", "về việc",
+)
+_LEGAL_BOILERPLATE_WORDS = frozenset({
+    "số", "về", "việc", "qua", "của", "tại", "ngày", "tháng", "năm", "lần", "đợt",
+    "theo", "từ", "đã", "vừa", "ký", "trong", "với", "các", "cho", "được",
+    "hđqt", "đhđcđ", "ubnd", "nhnn", "btc", "cp", "nq", "qđ", "tt", "nđ", "cv", "tb",
+})
+
+
+def _legal_subject_words(d: Doc) -> set[str]:
+    """Extract substantive non-boilerplate words from an article title and lead snippet.
+
+    Args:
+        d: Article document to inspect.
+
+    Returns:
+        Lowercase substantive subject words with legal citation boilerplate removed.
+    """
+    raw = f"{d.norm_title} {_nfc_lower((d.text or '')[:350])}"
+    for phrase in _LEGAL_BOILERPLATE_PHRASES:
+        raw = raw.replace(phrase, " ")
+    return {
+        w for w in _WORD.findall(raw)
+        if len(w) > 1 and not w.isdigit() and w not in _LEGAL_BOILERPLATE_WORDS
+    }
+
+
+def _legal_subject_overlap(a: Doc, b: Doc) -> float:
+    """Compute non-boilerplate title-and-lead Jaccard similarity for legal document comparisons.
+
+    Strips generic legal citation phrases and digits so two unrelated issuers or provinces sharing
+    an annual sequence number such as `01/2026/NQ-HĐQT` or `15/2026/QĐ-UBND` score near zero.
+
+    Args:
+        a: First article.
+        b: Second article.
+
+    Returns:
+        Jaccard similarity from 0.0 to 1.0 over substantive subject words.
+    """
+    wa = _legal_subject_words(a)
+    wb = _legal_subject_words(b)
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / len(wa | wb)
+
+
 def _domain_boundary_conflict(a: Doc, b: Doc, tj: float) -> bool:
     """Enforce owner-approved domain separation rules 3A, 4a, 4b, 4c, and 4d on non-copy pairs.
 
@@ -462,12 +518,19 @@ def _domain_boundary_conflict(a: Doc, b: Doc, tj: float) -> bool:
             return True
     if (a.extra.get("is_conference") or b.extra.get("is_conference")) and tj < 0.45:
         shared_keys = (a.extra.get("doc_keys") or frozenset()) & (b.extra.get("doc_keys") or frozenset())
-        if not shared_keys:
+        if not shared_keys or (a.tickers != b.tickers) or _legal_subject_overlap(a, b) < 0.25:
             return True
-    # Decision 3A: legal disclosures are exempt from fuzzy semantic merging unless sharing an exact doc/bond key.
+    # Decision 3A: legal disclosures are exempt from fuzzy semantic merging unless sharing an exact doc/bond key
+    # belonging to the same issuer and substantive subject.
     if a.extra.get("is_legal") or b.extra.get("is_legal"):
         shared_keys = (a.extra.get("doc_keys") or frozenset()) & (b.extra.get("doc_keys") or frozenset())
-        if not shared_keys or (a.tickers and b.tickers and a.tickers != b.tickers):
+        if not shared_keys:
+            return True
+        if (a.tickers or b.tickers) and a.tickers != b.tickers:
+            return True
+        has_bond_key = any(k.startswith("bond:") for k in shared_keys)
+        min_subj = 0.12 if a.tickers else 0.28
+        if not has_bond_key and _legal_subject_overlap(a, b) < min_subj:
             return True
     return False
 
@@ -669,10 +732,20 @@ def build_clusters(docs: list[Doc]) -> list[dict]:
                 a, b = docs[i], docs[j]
                 if _hours(a, b) > DOC_KEY_WINDOW_H:
                     continue
-                if a.tickers and b.tickers and a.tickers != b.tickers:
+                is_bond = dk.startswith("bond:")
+                if (a.tickers or b.tickers) and a.tickers != b.tickers:
                     continue
+                cont, _jac, _n_sh = pair_map.get(pair_key, (0.0, 0.0, 0))
                 tj = title_overlap(a, b)
-                if _domain_boundary_conflict(a, b, max(tj, 0.5)):
+                subj_tj = _legal_subject_overlap(a, b)
+                if not is_bond:
+                    if a.tickers:
+                        if subj_tj < 0.12 and cont < 0.25:
+                            continue
+                    else:
+                        if subj_tj < 0.28 or (cont < 0.25 and tj < 0.35):
+                            continue
+                if _domain_boundary_conflict(a, b, tj):
                     continue
                 seen_cand_pairs.add(pair_key)
                 cand_edges.append((i, j, 0.92, {

@@ -230,6 +230,7 @@ def dispatch_watchlist_alerts(
             by_story[r[11]].append(r)
 
     sent_total = 0
+    send_failures = 0
     notified_users: set[str] = set()
     stamp = iso(ref_now)
 
@@ -305,6 +306,7 @@ def dispatch_watchlist_alerts(
             try:
                 tg_client.send(chat_map[user], msg)
             except Exception as exc:  # noqa: BLE001 — subscriber send error must not block others
+                send_failures += 1
                 store.emit(
                     "watchlist.alert_failed",
                     f"{user}/{sid}: {exc}"[:300],
@@ -321,11 +323,15 @@ def dispatch_watchlist_alerts(
             sent_total += 1
             notified_users.add(user)
 
-    store.set_state(WATERMARK_KEY, new_watermark)
+    effective_watermark = since_iso
+    if send_failures == 0:
+        store.set_state(WATERMARK_KEY, new_watermark)
+        effective_watermark = new_watermark
     return {
-        "status": "ok",
+        "status": "ok" if send_failures == 0 else "partial_error",
         "sent": sent_total,
+        "send_failures": send_failures,
         "users_notified": len(notified_users),
         "stories_considered": len(by_story),
-        "watermark": new_watermark,
+        "watermark": effective_watermark,
     }

@@ -11,7 +11,7 @@ from typing import Any
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 CALENDAR_FILE = CONFIG_DIR / "trading_calendar.json"
-CACHE_SCHEMA = "lakehouse-cache/2"
+CACHE_SCHEMA = "lakehouse-cache/3"
 CACHE_TABLES = ("raw_articles", "articles", "article_entities_all")
 MAP_START = date(2015, 1, 1)
 
@@ -300,11 +300,15 @@ def hydrate_cutoff_from_live(
         if meta.get("cache_key") != live_key:
             con.execute("DETACH lhbase")
             return None
-        con.execute("CREATE OR REPLACE TEMP TABLE _cut_raw AS SELECT * FROM lhbase.raw_articles")
         con.execute(
             "CREATE OR REPLACE TEMP TABLE _cut_articles AS "
             "SELECT * FROM lhbase.articles WHERE available_at < TRY_CAST(? AS TIMESTAMPTZ)",
             [cutoff_iso],
+        )
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE _cut_raw AS "
+            "SELECT * FROM lhbase.raw_articles "
+            "WHERE article_id IN (SELECT article_id FROM _cut_articles)"
         )
         con.execute(
             "CREATE OR REPLACE TEMP TABLE _cut_entities AS "

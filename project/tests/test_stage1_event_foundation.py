@@ -250,11 +250,75 @@ def test_agy_runner_pools_profile_slots_and_preserves_violation(tmp_path: Path) 
 
 
 def test_pid_is_alive_win32_fallback_does_not_signal_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Win32 OpenProcess fallback accurately probes current and dead PIDs when psutil is absent."""
+    """Win32 OpenProcess fallback accurately probes live child and terminated PIDs when psutil is absent."""
+    import subprocess
+    import time
+
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert pid_is_alive(os.getpid()) is True
     assert pid_is_alive(-5) is False
     assert pid_is_alive(999_999_999) is False
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert child.pid != os.getpid()
+        assert pid_is_alive(child.pid) is True
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    for _ in range(10):
+        if not pid_is_alive(child.pid):
+            break
+        time.sleep(0.05)
+    assert pid_is_alive(child.pid) is False
+
+
+def test_article_tick_blocks_l0_and_expired_mandate_without_running_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """article_tick enforces L0 zero-token stop on missing or expired standing orders and finishes at L1."""
+    import argparse
+    import scripts.article_tick as atick
+
+    db_path = tmp_path / "monocle.db"
+    ArticleStore(db_path)
+    order_file = tmp_path / "agy_standing_order.yaml"
+    lock_file = tmp_path / "tick.lock"
+
+    monkeypatch.setattr(atick, "STANDING_ORDER_PATH", order_file)
+    monkeypatch.setattr(atick, "KILL_SWITCH_PATH", tmp_path / "AGY_STOP")
+    monkeypatch.setattr(atick, "LOCK_FILE_PATH", lock_file)
+    monkeypatch.setattr(atick, "assert_db_path", lambda: db_path)
+    monkeypatch.setattr(atick, "count_pending_articles", lambda _db: 80)
+
+    called_cmds: list[list[str]] = []
+
+    def _fake_run(cmd, **_kw):
+        called_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(atick.subprocess, "run", _fake_run)
+
+    base_args = dict(level=None, threshold=50, limit=50, batch=25, force=False, dry_run=False, finish=False)
+
+    # 1. Missing standing order -> L0 -> zero subprocess calls even with 80 pending articles.
+    assert atick.load_standing_order()["level"] == "L0"
+    assert atick.run_tick(argparse.Namespace(**base_args)) == 0
+    assert called_cmds == []
+
+    # 2. Expired L1 standing order -> effective L0 -> zero subprocess calls.
+    order_file.write_text("level: L1\nvalid_until: 2020-01-01\nmax_limit: 50\n", encoding="utf-8")
+    assert atick.load_standing_order()["level"] == "L0"
+    assert atick.run_tick(argparse.Namespace(**base_args)) == 0
+    assert called_cmds == []
+
+    # 3. Active L1 standing order -> executes both --analyze and --finish.
+    order_file.write_text("level: L1\nvalid_until: 2099-01-01\nmax_limit: 50\n", encoding="utf-8")
+    assert atick.load_standing_order()["level"] == "L1"
+    assert atick.run_tick(argparse.Namespace(**base_args)) == 0
+    assert len(called_cmds) == 2
+    assert "--analyze" in called_cmds[0]
+    assert "--finish" in called_cmds[1]
 
 
 def test_pub2_vouched_office_xlsx_skips_property_mutation_conflict(tmp_path: Path) -> None:
@@ -391,13 +455,50 @@ def test_domain_boundaries_4a_4b_4c_4d_and_3a_in_cluster_docs() -> None:
         frozenset({"SMC", "BID", "VSC", "BSI"}),
     )
 
-    # 3A + natural doc_key: two coverages citing the exact same Board Resolution number merge cleanly.
+    # 3A + natural doc_key: two coverages citing the exact same Board Resolution number of the same issuer merge cleanly,
+    # while distinct issuers/provinces sharing sequence numbers (`01/2026/NQ-HĐQT`, `15/2026/QĐ-UBND`) stay separate.
     res_body_1 = ("Hội đồng quản trị Tập đoàn Vingroup thông qua Nghị quyết số 125/2026/NQ-HĐQT về phương án góp vốn thành lập công ty con mới trong lĩnh vực hạ tầng năng lượng sạch. " * 3)
     res_body_2 = ("Theo công bố thông tin từ Vingroup, doanh nghiệp đã ban hành Nghị quyết số 125/2026/NQ-HĐQT phê duyệt việc góp vốn mở rộng mảng năng lượng tại khu vực phía Bắc. " * 3)
     l_res_1 = sc.make_doc("lr1", "VIC: Nghị quyết số 125/2026/NQ-HĐQT về việc góp vốn lập công ty con", "vietstock.vn", ts, res_body_1, frozenset({"VIC"}))
     l_res_2 = sc.make_doc("lr2", "Vingroup thông qua Nghị quyết 125/2026/NQ-HĐQT mở rộng mảng năng lượng", "cafef.vn", ts + 600, res_body_2, frozenset({"VIC"}))
 
-    members = sc.build_clusters([g_pnj, g_sjc, m_idx, m_fgn, c_credit, c_fx, b_single, b_roundup, l_res_1, l_res_2])
+    mbb_01 = sc.make_doc(
+        "mbb_01",
+        "MBB: Nghị quyết số 01/2026/NQ-HĐQT về kế hoạch tín dụng",
+        "vietstock.vn",
+        ts,
+        "Ngân hàng Quân Đội công bố Nghị quyết số 01/2026/NQ-HĐQT phê duyệt chỉ tiêu tăng trưởng năm. " * 4,
+        frozenset({"MBB"}),
+    )
+    msn_01 = sc.make_doc(
+        "msn_01",
+        "Tập đoàn Masan công bố Nghị quyết số 01/2026/NQ-HĐQT phát hành trái phiếu",
+        "vneconomy.vn",
+        ts + 3600,
+        "HĐQT Tập đoàn Masan thông qua Nghị quyết số 01/2026/NQ-HĐQT huy động vốn trái phiếu doanh nghiệp. " * 4,
+        frozenset(),
+    )
+    hn_15 = sc.make_doc(
+        "hn_15",
+        "Hà Nội ban hành Quyết định số 15/2026/QĐ-UBND phê duyệt dự án cầu vượt",
+        "cafef.vn",
+        ts,
+        "Ủy ban nhân dân thành phố Hà Nội ký Quyết định số 15/2026/QĐ-UBND đầu tư nút giao thông cửa ngõ thủ đô. " * 4,
+        frozenset(),
+    )
+    dn_15 = sc.make_doc(
+        "dn_15",
+        "Đà Nẵng ban hành Quyết định số 15/2026/QĐ-UBND điều chỉnh quy hoạch cảng",
+        "vneconomy.vn",
+        ts + 1800,
+        "Ủy ban nhân dân thành phố Đà Nẵng ký Quyết định số 15/2026/QĐ-UBND phát triển hạ tầng logistics cảng biển. " * 4,
+        frozenset(),
+    )
+
+    members = sc.build_clusters([
+        g_pnj, g_sjc, m_idx, m_fgn, c_credit, c_fx, b_single, b_roundup,
+        l_res_1, l_res_2, mbb_01, msn_01, hn_15, dn_15,
+    ])
     by_id = {m["article_id"]: m for m in members}
 
     assert by_id["g1"]["cluster_id"] != by_id["g2"]["cluster_id"]
@@ -405,7 +506,9 @@ def test_domain_boundaries_4a_4b_4c_4d_and_3a_in_cluster_docs() -> None:
     assert by_id["c1"]["cluster_id"] != by_id["c2"]["cluster_id"]
     assert by_id["b_single"]["cluster_id"] != by_id["b_roundup"]["cluster_id"]
     assert by_id["lr1"]["cluster_id"] == by_id["lr2"]["cluster_id"]
-    assert len({m["cluster_id"] for m in members}) == 9
+    assert by_id["mbb_01"]["cluster_id"] != by_id["msn_01"]["cluster_id"]
+    assert by_id["hn_15"]["cluster_id"] != by_id["dn_15"]["cluster_id"]
+    assert len({m["cluster_id"] for m in members}) == 13
 
 
 def test_rolling_window_preserves_stable_cluster_id_and_exact_n_members(tmp_path: Path) -> None:
@@ -765,16 +868,80 @@ def test_watchlist_telegram_alerts_enforce_isolation_cap_correction_and_filters(
     assert "[ĐÍNH CHÍNH WATCHLIST]" in sent_msgs[-1][1]
 
 
+    # Transient Telegram failure does not advance watermark; subsequent retry succeeds without dropping alerts.
+    mconn2 = master_mod.open_master(master_db)
+    mconn2.execute(
+        """
+        INSERT INTO articles (
+            article_id, url, title, source_domain, published_at, fetched_at, published_date,
+            summary, key_points_json, implication, sentiment, time_sensitivity, citations_json,
+            symbols, categories, raw_sha256, analysis_provider, analysis_model, analysis_at,
+            entity_at, entity_source, inherited_from, src_agent_output_id, src_l1_output_id,
+            gate_version, synced_at
+        ) VALUES ('a_retry', 'https://cafef.vn/r', 'VCB: Đính chính nghị quyết cổ tức', 'cafef.vn',
+                  '2026-12-25T10:15:00+07:00', '2026-12-25T10:16:00+07:00', '2026-12-25',
+                  'Tóm tắt đính chính.', '["Ý 1"]', 'Hàm ý đính chính.', 'neutral', 'urgent',
+                  '["Trích dẫn"]', '', '', 'sha_retry', 'agy', 'm', '2026-12-25T10:17:00+07:00',
+                  '2026-12-25T10:17:00+07:00', 'agent', NULL, 1, 1, 'research-gate/1', '2026-12-25T10:18:00+07:00')
+        """
+    )
+    mconn2.execute(
+        "INSERT INTO article_entities (article_id, entity_id, type, in_list, ordinal, role, provenance) "
+        "VALUES ('a_retry', 'TICKER:VCB', 'TICKER', 1, 0, 'primary', 'BOTH')"
+    )
+    mconn2.execute(
+        "INSERT OR REPLACE INTO article_story (article_id, story_id, story_role, n_sources) "
+        "VALUES ('a_retry', 's_ok2', 'canonical', 2)"
+    )
+    mconn2.commit()
+    mconn2.close()
+
+    class _FlakyTG:
+        def send(self, _chat_id: str, _text: str) -> int:
+            raise RuntimeError("transient network timeout")
+
+    res_fail = dispatch_watchlist_alerts(
+        ops,
+        cfg={"enabled": True, "max_per_session": 2, "re_alert_on_correction": True},
+        secrets={"NEWS_SCAPE_SUB_TG_CHAT_MAP": "AnPT:998877"},
+        master_db=master_db,
+        reg=reg,
+        tg_client=_FlakyTG(),
+        subscriptions_dir=subs_dir,
+        now=now + timedelta(minutes=25),
+    )
+    assert res_fail["status"] == "partial_error" and res_fail["sent"] == 0 and res_fail["send_failures"] == 1
+
+    res_recovered = dispatch_watchlist_alerts(
+        ops,
+        cfg={"enabled": True, "max_per_session": 2, "re_alert_on_correction": True},
+        secrets={"NEWS_SCAPE_SUB_TG_CHAT_MAP": "AnPT:998877"},
+        master_db=master_db,
+        reg=reg,
+        tg_client=_FakeTG(),
+        subscriptions_dir=subs_dir,
+        now=now + timedelta(minutes=26),
+    )
+    assert res_recovered["status"] == "ok" and res_recovered["sent"] == 1
+
+
 def test_plugin_sql_allowlist_blocks_redteam_file_reads_and_bypasses() -> None:
-    """_validate_readonly_sql blocks C4 file-read functions, quoted bypasses, replacement scans, and COPY(."""
+    """_validate_readonly_sql blocks C4 file-read functions, sniff_csv, parenthesized/comma scans, and $$ literals."""
     lc._validate_readonly_sql("SELECT article_id, title FROM articles WHERE is_enriched LIMIT 5")
     lc._validate_readonly_sql("WITH s AS (SELECT story_key FROM articles) SELECT count(*) FROM s;")
+    lc._validate_readonly_sql(
+        "SELECT EXTRACT(YEAR FROM pub_date) AS y, count(*) FROM articles WHERE sentiment IN ('positive', 'neutral') GROUP BY 1"
+    )
 
     blocked_queries = [
         "SELECT read_text('C:/Windows/win.ini')",
         'SELECT "read_text"(\'C:/Windows/win.ini\')',
+        "SELECT Prompt FROM sniff_csv('C:/Windows/win.ini')",
         "SELECT * FROM glob('*')",
         "SELECT * FROM 'C:/Windows/win.ini'",
+        "SELECT * FROM ('C:/path/secret.csv')",
+        "SELECT b.* FROM (SELECT 1) a, 'C:/path/secret.parquet' b",
+        "SELECT * FROM $$C:/path/secret.parquet$$",
         "SELECT a.* FROM articles a JOIN 'secret.parquet' b ON TRUE",
         "COPY(SELECT 1) TO 'out.csv'",
         "SELECT /* hidden */ * FROM duckdb_secrets()",
@@ -943,9 +1110,13 @@ def test_plugin_c1_c2_stage2a_stories_and_manifest_cache(tmp_path: Path, monkeyp
     c2.con.close()
 
     c_cut = lc.NewsLakehouseClient(root=root, master_db=None, cache=True, cutoff="2026-10-06T10:00")
-    assert {r["article_id"] for r in c_cut.query_custom_sql("SELECT article_id FROM articles")} == {
-        "raw_1",
-        "hpg_copy_midnight",
-        "hpg_rich",
-    }
+    expected_cut_ids = {"raw_1", "hpg_copy_midnight", "hpg_rich"}
+    assert {r["article_id"] for r in c_cut.query_custom_sql("SELECT article_id FROM articles")} == expected_cut_ids
+    assert {r["article_id"] for r in c_cut.query_custom_sql("SELECT article_id FROM {articles}")} == expected_cut_ids
+    assert {r["article_id"] for r in c_cut.query_custom_sql("SELECT article_id FROM raw_articles")} == expected_cut_ids
+    assert c_cut._external_locked is True
     c_cut.con.close()
+
+    c_cut_cold = lc.NewsLakehouseClient(root=root, master_db=None, cache=False, cutoff="2026-10-06T10:00")
+    assert {r["article_id"] for r in c_cut_cold.query_custom_sql("SELECT article_id FROM {articles}")} == expected_cut_ids
+    c_cut_cold.con.close()

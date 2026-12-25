@@ -253,35 +253,43 @@ def evaluate_trigger(
     return False, f"Chưa đủ ngưỡng ({n_pending}/{threshold} bài) và ngoài khung giờ gom vét."
 
 
-def load_standing_order() -> dict[str, Any]:
-    """Load the time-limited standing order file if present.
+def load_standing_order(order_path: Path | None = None) -> dict[str, Any]:
+    """Load and validate the time-limited standing order, failing safe to L0 on missing or expired files.
+
+    Args:
+        order_path: Optional override path to `agy_standing_order.yaml` for testing.
 
     Returns:
-        Standing order data as a dict.
+        Dictionary containing the effective `level` (`L0` or `L1`), `valid_until`, `provider`, and `max_limit`.
     """
-    if not STANDING_ORDER_PATH.exists():
-        # Fail safe to level L0 when the mandate file is absent (ADR-0026).
+    from src.ops.order import load_order
+
+    target = Path(order_path) if order_path is not None else STANDING_ORDER_PATH
+    try:
+        order = load_order(target)
+    except Exception as exc:
+        print(f"Warning: failed to read standing order ({exc}); defaulting to L0.")
         return {
             "level": "L0",
+            "declared_level": "L0",
+            "exists": False,
+            "expired": True,
             "model": "gemini-4-hydrogen-low",
+            "provider": "agy",
             "valid_until": "",
             "max_limit": 100,
         }
-
-    try:
-        lines = STANDING_ORDER_PATH.read_text(encoding="utf-8").splitlines()
-        data: dict[str, Any] = {}
-        for line in lines:
-            line_str = line.strip()
-            if not line_str or line_str.startswith("#"):
-                continue
-            if ":" in line_str:
-                k, v = line_str.split(":", 1)
-                data[k.strip()] = v.strip().strip("'\"")
-        return data
-    except Exception as exc:
-        print(f"⚠️ Lỗi đọc standing order: {exc}. Dùng mức L0 an toàn mặc định.")
-        return {"level": "L0", "model": "gemini-4-hydrogen-low"}
+    eff = order.effective_level()
+    return {
+        "level": eff,
+        "declared_level": order.level,
+        "exists": order.exists,
+        "expired": order.expired() if order.exists else False,
+        "model": "gemini-4-hydrogen-low",
+        "provider": order.provider,
+        "valid_until": order.valid_until,
+        "max_limit": order.max_limit,
+    }
 
 
 def run_tick(args: argparse.Namespace) -> int:
@@ -309,12 +317,18 @@ def run_tick(args: argparse.Namespace) -> int:
     try:
         n_pending = count_pending_articles(db_path)
         standing = load_standing_order()
-        level = args.level or standing.get("level", "L1").upper()
+        level = (args.level or standing.get("level") or "L0").upper()
         threshold = args.threshold or DEFAULT_PENDING_THRESHOLD
         limit = min(args.limit or DEFAULT_WAVE_LIMIT, int(standing.get("max_limit", 100)))
 
         should_run, reason = evaluate_trigger(
             n_pending, threshold=threshold, force=args.force
+        )
+        blocked_l0 = should_run and level == "L0" and not args.force
+        verdict_label = (
+            "CHẶN BỞI L0 (CHỈ ĐO)"
+            if blocked_l0
+            else ("KÍCH HOẠT ĐỢT" if should_run else "BỎ QUA")
         )
 
         print("=" * 80)
@@ -323,11 +337,14 @@ def run_tick(args: argparse.Namespace) -> int:
         print(f"CSDL       : {db_path}")
         print(f"Chờ xử lý  : {n_pending} bài viết")
         print(f"Cấp tự chủ : {level}")
-        print(f"Đánh giá   : {'KÍCH HOẠT ĐỢT' if should_run else 'BỎ QUA'}")
+        print(f"Đánh giá   : {verdict_label}")
         print(f"Lý do      : {reason}")
         print("=" * 80)
 
         if not should_run or args.dry_run:
+            return 0
+        if blocked_l0:
+            print("ⓘ Cấp tự chủ L0 (chưa có hoặc đã hết hạn mandate): dừng trước bước phân tích, 0 token tiêu thụ.")
             return 0
 
         # Start the wave.
@@ -354,8 +371,8 @@ def run_tick(args: argparse.Namespace) -> int:
             print(f"❌ Đợt {wave_id} thất bại tại khâu phân tích agy (code={res_prep.returncode}).")
             return res_prep.returncode
 
-        # Step 2: finish and load into the database (autonomy level L2 or --finish flag).
-        if level >= "L2" or args.finish:
+        # Step 2: finish and load into the database (autonomy level L1 per ADR-0026.D4 or --finish flag).
+        if level in ("L1", "L2", "L3") or args.finish:
             print(f"\n▶ Cấp tự chủ {level}: Tự động hoàn tất và nạp CSDL...")
             fin_cmd = [
                 PYTHON_EXE,

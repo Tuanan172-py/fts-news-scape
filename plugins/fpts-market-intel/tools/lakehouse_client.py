@@ -73,16 +73,39 @@ _FORBIDDEN_SQL_KW_RE = re.compile(
     r"EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|CALL|SET|RESET|USE|CHECKPOINT|VACUUM|FORCE|SECRET)\b",
     re.IGNORECASE,
 )
-_FORBIDDEN_SQL_FN_RE = re.compile(
-    r"\b(READ_\w+|PARQUET_\w+|CSV_\w+|JSON_\w+|SQLITE_\w+|POSTGRES_\w+|MYSQL_\w+|"
-    r"ICEBERG_\w+|DELTA_\w+|EXCEL_\w+|WRITE_\w+|GLOB|DUCKDB_\w+|PRAGMA_\w+|"
-    r"CURRENT_SETTING|GETENV)\s*\(",
-    re.IGNORECASE,
-)
+_ALLOWED_RELATIONS = frozenset({
+    "articles", "raw_articles", "article_entities", "article_entities_all", "unnest",
+})
+_SQL_PAREN_KEYWORDS = frozenset({
+    "select", "where", "and", "or", "not", "in", "exists", "case", "when", "then", "else",
+    "cast", "try_cast", "extract", "filter", "over", "partition", "by", "using", "values",
+    "as", "on", "having", "limit", "offset", "distinct", "between", "from", "join",
+})
+_ALLOWED_SQL_FNS = frozenset({
+    "count", "sum", "avg", "min", "max", "any_value", "arg_min", "arg_max", "first", "last",
+    "median", "quantile", "quantile_cont", "quantile_disc", "stddev", "stddev_pop", "stddev_samp",
+    "variance", "var_pop", "var_samp", "corr", "covar_pop", "regr_slope", "bool_or", "bool_and",
+    "list", "array_agg", "string_agg", "group_concat", "array_length", "len", "length", "lower",
+    "upper", "trim", "ltrim", "rtrim", "substr", "substring", "replace", "regexp_replace",
+    "regexp_extract", "regexp_matches", "strip_accents", "split_part", "concat", "concat_ws",
+    "coalesce", "nullif", "ifnull", "greatest", "least", "abs", "round", "floor", "ceil",
+    "ceiling", "sqrt", "ln", "log", "log10", "exp", "pow", "power", "sign", "isnan", "isinf",
+    "date_trunc", "date_part", "date_diff", "datediff", "date_sub", "date_add", "strftime",
+    "strptime", "epoch", "year", "month", "day", "dayofweek", "isodow", "week", "quarter",
+    "hour", "minute", "second", "now", "current_date", "current_timestamp", "today", "make_date",
+    "row_number", "rank", "dense_rank", "ntile", "lag", "lead", "cume_dist", "percent_rank",
+    "struct_pack", "json_extract", "json_extract_string", "list_contains", "array_to_string",
+    "list_aggr", "list_filter", "list_transform", "list_sort", "list_distinct", "unnest",
+    "chr", "ord", "ascii", "strpos", "instr", "position", "starts_with", "ends_with",
+})
+_CLAUSE_STOP_WORDS = frozenset({
+    "where", "group", "having", "window", "qualify", "order", "limit", "offset",
+    "union", "intersect", "except", "on", "using",
+})
 
 
 def _strip_sql_comments_and_strings(sql: str) -> tuple[str, str]:
-    """Tách bỏ chú thích SQL và thay hằng chuỗi đơn bằng token kiểm tra an toàn.
+    """Tách bỏ chú thích SQL, chặn hằng dollar-quoted và thay hằng chuỗi đơn bằng token kiểm tra.
 
     Args:
         sql: Câu lệnh SQL thô từ người gọi.
@@ -90,6 +113,9 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, str]:
     Returns:
         Bộ `(with_str_tokens, without_strings)` đã xoá chú thích `--` và `/* ... */`
         đồng thời bóc dấu nháy kép quanh định danh để chống lách luật kiểu `"COPY"`.
+
+    Raises:
+        ValueError: Khi phát hiện hằng chuỗi dollar-quoted (`$$...$$` hoặc `$tag$...$tag$`).
     """
     out_tokens: list[str] = []
     out_nostr: list[str] = []
@@ -113,6 +139,12 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, str]:
             out_tokens.append(" ")
             out_nostr.append(" ")
             continue
+        if ch == "$":
+            m_dq = re.match(r"^\$[A-Za-z0-9_]*\$", sql[i:])
+            if m_dq:
+                raise ValueError(
+                    "Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm hằng chuỗi dollar-quoted ($$)"
+                )
         if ch == "'":
             i += 1
             while i < n:
@@ -149,23 +181,92 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, str]:
     return "".join(out_tokens), "".join(out_nostr)
 
 
+def _check_from_segments_allowlist(with_str: str, allowed_rels: set[str]) -> None:
+    """Chặn mọi hằng chuỗi đường dẫn tệp và bảng ngoài danh sách cho phép trong mệnh đề FROM/JOIN.
+
+    Args:
+        with_str: Chuỗi SQL đã thay hằng chuỗi đơn thành `'__STR__'`.
+        allowed_rels: Tập tên bảng/view và CTE nội bộ được phép truy vấn.
+
+    Raises:
+        ValueError: Khi mệnh đề FROM/JOIN chứa hằng chuỗi tệp hoặc bảng không hợp lệ.
+    """
+    tokens = re.findall(r"'__STR__'|[(),;]|[A-Za-z_][A-Za-z0-9_.]*", with_str)
+    n = len(tokens)
+    idx = 0
+    while idx < n:
+        low = tokens[idx].lower()
+        if low in ("from", "join"):
+            # Skip EXTRACT(... FROM ...) or TRIM(... FROM ...) where FROM is inside scalar parens
+            # followed by an expression rather than a relation only when preceded by EXTRACT/TRIM;
+            # check relation tokens until clause boundary at the current parenthesis depth.
+            idx += 1
+            base_depth = 0
+            expect_rel = True
+            while idx < n:
+                tok = tokens[idx]
+                tlow = tok.lower()
+                if tok == "(":
+                    next_low = tokens[idx + 1].lower() if idx + 1 < n else ""
+                    if next_low in ("select", "with"):
+                        # Skip nested subquery; the outer loop will inspect its inner FROM later.
+                        sub_depth = 1
+                        idx += 1
+                        while idx < n and sub_depth > 0:
+                            if tokens[idx] == "(":
+                                sub_depth += 1
+                            elif tokens[idx] == ")":
+                                sub_depth -= 1
+                            idx += 1
+                        expect_rel = False
+                        continue
+                    base_depth += 1
+                    idx += 1
+                    continue
+                if tok == ")":
+                    if base_depth == 0:
+                        break
+                    base_depth -= 1
+                    idx += 1
+                    continue
+                if base_depth == 0 and (tok == ";" or tlow in _CLAUSE_STOP_WORDS or tlow == "join" or tlow in (
+                    "inner", "left", "right", "full", "cross", "natural",
+                )):
+                    break
+                if tok == "'__STR__'":
+                    raise ValueError(
+                        "Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm đọc đường dẫn tệp trực tiếp trong FROM/JOIN"
+                    )
+                if tok == ",":
+                    expect_rel = True
+                    idx += 1
+                    continue
+                if expect_rel and re.match(r"^[A-Za-z_]", tok):
+                    if tlow not in allowed_rels and tlow not in ("lateral",):
+                        raise ValueError(
+                            f"Chỉ cho phép truy vấn đọc dữ liệu trên bảng nội bộ, cấm nguồn: {tok}"
+                        )
+                    if tlow != "lateral":
+                        expect_rel = False
+                idx += 1
+            continue
+        idx += 1
+
+
 def _validate_readonly_sql(sql: str) -> None:
-    """Kiểm định nghiêm ngặt câu lệnh SQL chỉ đọc trên các view nội bộ của phiên DuckDB.
+    """Kiểm định allowlist nghiêm ngặt câu lệnh SQL chỉ đọc trên các view nội bộ của phiên DuckDB.
 
     Args:
         sql: Câu lệnh SQL cần kiểm tra.
 
     Raises:
         ValueError: Khi câu lệnh rỗng, ghép nhiều lệnh, không bắt đầu bằng SELECT/WITH,
-            dùng từ khoá thay đổi trạng thái hoặc đọc tệp ngoài.
+            gọi hàm ngoài danh sách cho phép hoặc tham chiếu tệp/bảng ngoài.
     """
     if not sql or not sql.strip():
         raise ValueError("Chỉ cho phép truy vấn đọc dữ liệu (câu lệnh rỗng)")
-    with_str, no_str = _strip_sql_comments_and_strings(sql)
-    if re.search(r"\b(?:FROM|JOIN)\s*'__STR__'", with_str, re.IGNORECASE):
-        raise ValueError(
-            "Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm đọc đường dẫn tệp trực tiếp trong FROM/JOIN"
-        )
+    expanded = sql.replace("{articles}", "raw_articles").replace("{entities}", "article_entities")
+    with_str, no_str = _strip_sql_comments_and_strings(expanded)
     trimmed = no_str.strip()
     if trimmed.endswith(";"):
         trimmed = trimmed[:-1].strip()
@@ -176,13 +277,32 @@ def _validate_readonly_sql(sql: str) -> None:
         raise ValueError(
             f"Chỉ cho phép truy vấn đọc dữ liệu, cấm từ khóa: {m_kw.group(1).upper()}"
         )
-    m_fn = _FORBIDDEN_SQL_FN_RE.search(trimmed)
-    if m_fn:
-        raise ValueError(
-            f"Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm hàm đọc tệp ngoài: {m_fn.group(1).upper()}"
-        )
     if not re.match(r"^(?:SELECT|WITH)\b", trimmed, re.IGNORECASE):
         raise ValueError("Chỉ cho phép truy vấn đọc dữ liệu bắt đầu bằng SELECT hoặc WITH")
+
+    cte_names = {
+        m.lower()
+        for m in re.findall(r"\bWITH\s+(?:RECURSIVE\s+)?([A-Za-z_]\w*)\s+AS\s*\(", trimmed, re.IGNORECASE)
+    } | {
+        m.lower()
+        for m in re.findall(r",\s*([A-Za-z_]\w*)\s+AS\s*\(\s*(?:SELECT|WITH)\b", trimmed, re.IGNORECASE)
+    }
+
+    for fn_name in re.findall(r"\b([A-Za-z_]\w*)\s*\(", trimmed):
+        flow = fn_name.lower()
+        if flow not in _ALLOWED_SQL_FNS and flow not in _SQL_PAREN_KEYWORDS and flow not in cte_names:
+            raise ValueError(
+                f"Chỉ cho phép truy vấn đọc dữ liệu nội bộ, cấm hàm ngoài danh sách an toàn: {fn_name.upper()}"
+            )
+
+    # Extract EXTRACT(... FROM col) / TRIM(... FROM col) before scanning relation FROM clauses.
+    rel_scan = re.sub(
+        r"\b(?:EXTRACT|TRIM)\s*\([^()]*\)",
+        " ",
+        with_str,
+        flags=re.IGNORECASE,
+    )
+    _check_from_segments_allowlist(rel_scan, set(_ALLOWED_RELATIONS) | cte_names)
 
 
 def check_python_environment(custom_root: str | Path | None = None) -> dict[str, Any]:
@@ -707,6 +827,7 @@ class NewsLakehouseClient:
         self._catalog_tickers = self._load_catalog_tickers()
         self._range_cache: dict[str, Any] | None = None
         self._materialized = False
+        self._external_locked = False
         self.cutoff = normalize_cutoff(cutoff)
         self.calendar = lakehouse_pit.load_trading_calendar()
         self.cache_hit = False
@@ -777,23 +898,48 @@ class NewsLakehouseClient:
                                      {"intraday_delta_rows": self.intraday_delta_rows})
 
     def _materialize(self) -> None:
-        """Nạp `articles`, `article_entities_all` và `article_entities` vào bảng tạm một lần.
+        """Nạp `raw_articles`, `articles`, `article_entities_all` và `article_entities` vào bảng tạm một lần.
 
-        Các lens lặp nhiều truy vấn (`themes`, `buzz`, `brief`) gọi hàm này để tránh quét lại
-        hàng trăm tệp Parquet và tính lại cột `search_text` cho mỗi câu SQL.
+        Các lens lặp nhiều truy vấn (`themes`, `buzz`, `brief`, `query_custom_sql`) gọi hàm này để
+        tránh quét lại hàng trăm tệp Parquet và cho phép khoá truy cập tệp ngoài an toàn.
         """
         if self._materialized:
             return
-        for name in ("articles", "article_entities_all"):
+        for name in ("raw_articles", "articles", "article_entities_all"):
             self.con.execute(f"CREATE OR REPLACE TEMP TABLE _mat_{name} AS SELECT * FROM {name}")
         keep = "" if self.include_mentions else "WHERE role = 'primary' AND provenance <> 'CODE_ONLY'"
         self.con.execute(
             f"CREATE OR REPLACE TEMP TABLE _mat_article_entities AS SELECT * FROM _mat_article_entities_all {keep}")
-        for name in ("article_entities", "article_entities_all", "articles"):
-            self.con.execute(f"DROP VIEW {name}")
-        for name in ("articles", "article_entities_all", "article_entities"):
+        for name in ("article_entities", "article_entities_all", "articles", "raw_articles"):
+            self.con.execute(f"DROP VIEW IF EXISTS {name}")
+        for name in ("raw_articles", "articles", "article_entities_all", "article_entities"):
             self.con.execute(f"ALTER TABLE _mat_{name} RENAME TO {name}")
         self._materialized = True
+
+    def _lock_external_access(self) -> None:
+        """Nạp toàn bộ bảng phiên vào bộ nhớ và tắt hẳn `enable_external_access` của DuckDB."""
+        if self._external_locked:
+            return
+        if self.cache_hit:
+            for name in ("raw_articles", "articles", "article_entities_all"):
+                self.con.execute(f"CREATE OR REPLACE TEMP TABLE _lock_{name} AS SELECT * FROM {name}")
+            keep = "" if self.include_mentions else "WHERE role = 'primary' AND provenance <> 'CODE_ONLY'"
+            self.con.execute(
+                f"CREATE OR REPLACE TEMP TABLE _lock_article_entities AS SELECT * FROM _lock_article_entities_all {keep}"
+            )
+            for name in ("article_entities", "article_entities_all", "articles", "raw_articles"):
+                self.con.execute(f"DROP VIEW IF EXISTS {name}")
+            try:
+                self.con.execute("DETACH lhcache")
+            except Exception:  # noqa: BLE001
+                pass
+            for name in ("raw_articles", "articles", "article_entities_all", "article_entities"):
+                self.con.execute(f"ALTER TABLE _lock_{name} RENAME TO {name}")
+        else:
+            self._materialize()
+        self.con.execute("DROP VIEW IF EXISTS parquet_articles")
+        self.con.execute("SET enable_external_access = false")
+        self._external_locked = True
 
     def _resolve_master_db(self, master_db: str | Path | None) -> Path | None:
         """Xác định đường dẫn `news_research_master.db` cục bộ cho cầu nối Intraday Delta."""
@@ -972,7 +1118,7 @@ class NewsLakehouseClient:
             ).fetchone()
             self.intraday_delta_rows = int(delta_only[0]) if delta_only else 0
             self.con.execute(f"""
-                CREATE OR REPLACE VIEW raw_articles AS
+                CREATE OR REPLACE VIEW _raw_articles_unfiltered AS
                 SELECT {", ".join(REQUIRED_COLUMNS.keys())}, CAST(NULL AS VARCHAR) AS categories
                 FROM _intraday_delta
                 UNION ALL
@@ -980,9 +1126,20 @@ class NewsLakehouseClient:
                 WHERE article_id NOT IN (SELECT article_id FROM _intraday_delta)
             """)
         else:
-            self.con.execute("CREATE OR REPLACE VIEW raw_articles AS SELECT * FROM parquet_articles")
-
-        present = {r[0] for r in self.con.execute("DESCRIBE raw_articles").fetchall()}
+            self.con.execute("CREATE OR REPLACE VIEW _raw_articles_unfiltered AS SELECT * FROM parquet_articles")
+        present = {r[0] for r in self.con.execute("DESCRIBE _raw_articles_unfiltered").fetchall()}
+        avail_raw_pub = "TRY_CAST(published_at AS TIMESTAMPTZ)" if "published_at" in present else "CAST(NULL AS TIMESTAMPTZ)"
+        avail_raw_seen = "TRY_CAST(first_seen_at AS TIMESTAMPTZ)" if "first_seen_at" in present else "CAST(NULL AS TIMESTAMPTZ)"
+        avail_raw = f"greatest({avail_raw_pub}, coalesce({avail_raw_seen}, {avail_raw_pub}))"
+        if self.cutoff:
+            self.con.execute(f"""
+                CREATE OR REPLACE VIEW raw_articles AS
+                SELECT * FROM _raw_articles_unfiltered
+                WHERE {avail_raw} IS NOT NULL
+                  AND {avail_raw} < TRY_CAST('{self.cutoff}' AS TIMESTAMPTZ)
+            """)
+        else:
+            self.con.execute("CREATE OR REPLACE VIEW raw_articles AS SELECT * FROM _raw_articles_unfiltered")
         cat_expr = "CAST(categories AS VARCHAR)" if "categories" in present else "CAST(NULL AS VARCHAR)"
         cols = []
         for name, typ in REQUIRED_COLUMNS.items():
@@ -1485,9 +1642,10 @@ class NewsLakehouseClient:
         return self._rows(sql, [int(days)])
 
     def query_custom_sql(self, sql: str) -> list[dict[str, Any]]:
-        """Thực thi câu lệnh SQL DuckDB tùy biến chỉ đọc trên các view nội bộ.
+        """Thực thi câu lệnh SQL DuckDB tùy biến chỉ đọc dưới allowlist và khoá truy cập tệp ngoài.
 
-        Có thể dùng `{articles}` (OBT gốc) hoặc trực tiếp các view `articles`, `article_entities`.
+        Có thể dùng `{articles}` (`raw_articles` đã áp mốc cắt PIT nếu có `--cutoff`) hoặc trực tiếp
+        các view `articles`, `article_entities`, `article_entities_all`.
 
         Args:
             sql: Câu lệnh SQL SELECT/WITH đơn lẻ.
@@ -1499,8 +1657,17 @@ class NewsLakehouseClient:
             ValueError: Nếu câu lệnh không hợp lệ, chứa từ khóa ghi/xóa hoặc đọc tệp ngoài.
         """
         _validate_readonly_sql(sql)
+        self._lock_external_access()
         resolved = sql.replace("{articles}", "raw_articles").replace("{entities}", "article_entities")
-        return self._rows(resolved)
+        try:
+            return self._rows(resolved)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "external access is disabled" in msg.lower() or "permission error" in msg.lower():
+                raise ValueError(
+                    "Chỉ cho phép truy vấn đọc dữ liệu nội bộ, DuckDB đã khoá truy cập tệp ngoài"
+                ) from exc
+            raise
 
     def lookup_entities(self, text: str, limit: int = 20) -> list[dict[str, Any]]:
         """Tìm mã thực thể không phân biệt dấu thanh theo chuỗi `text`.
@@ -1871,10 +2038,10 @@ class NewsLakehouseClient:
                         universe: str | None = None) -> dict[str, Any]:
         """Đo tâm lý tin tức theo kỳ, so với phân vị lịch sử, kèm phân rã theo ngành.
 
-        Với `basis="trade_date"` kỳ là phiên giao dịch: tin sau 14:45 ICT hoặc vào ngày nghỉ cuối
-        tuần được tính vào phiên kế tiếp (chưa xét ngày lễ). Mỗi kỳ có thêm `effect_net_sent`:
-        trung bình `sent_score` theo story, trọng số `urgency_w * ln(1 + n_sources)`, để tin cấp thiết
-        và tin lan tỏa nhiều báo nặng hơn tin PR đơn lẻ.
+        Với `basis="trade_date"` kỳ là phiên giao dịch: tin từ 14:45 ICT trở đi, cuối tuần hoặc ngày
+        nghỉ lễ HOSE trong `config/trading_calendar.json` được tính vào phiên giao dịch kế tiếp. Mỗi kỳ
+        có thêm `effect_net_sent`: trung bình `sent_score` theo story, trọng số `urgency_w * ln(1 + n_sources)`,
+        để tin cấp thiết và tin lan tỏa nhiều báo nặng hơn tin PR đơn lẻ.
 
         Args:
             date_to: Ngày kết thúc; mặc định ngày mới nhất có dữ liệu.
