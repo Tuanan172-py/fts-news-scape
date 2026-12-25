@@ -286,11 +286,17 @@ def _dispatch(cmd: str, args: list[str], ctl: Controller) -> Reply:
             return Reply("Cần mã đợt: /cancel W10011100")
         w = store.wave(args[0])
         if w and w["status"] in ("PARKED", "FAILED"):
-            # A stopped wave is cancelled immediately so its articles return to the queue.
-            store.upsert_wave(args[0], status="CANCELLED", reason="Người vận hành huỷ.")
+            # A stopped wave is cancelled immediately so its articles return to the queue with attempts refunded.
+            info = store.cancel_and_salvage_wave(
+                args[0],
+                reason="Người vận hành huỷ.",
+                refund_attempts=True,
+            )
             store.emit("wave.cancelled", f"{args[0]}: người vận hành huỷ, nhả bài",
-                       actor="human", wave_id=args[0])
-            return Reply(f"Đã huỷ {args[0]}; bài của đợt được trả về hàng chờ.")
+                       actor="human", wave_id=args[0], data=info)
+            return Reply(
+                f"Đã huỷ {args[0]}; trả bài về hàng chờ (hoàn {info['refunded']} lượt thử)."
+            )
         store.set_state(f"cancel:{args[0]}", "1")
         return Reply(f"Đã yêu cầu huỷ {args[0]} ở ranh giới bước kế tiếp.")
     if cmd == "/level":

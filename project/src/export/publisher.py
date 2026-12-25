@@ -280,22 +280,49 @@ def _load_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _manifest_complete(target: Path, manifest: dict[str, Any]) -> bool:
-    """Check that every file in the manifest is still at the target with the right size.
+def _is_vouched_office_xlsx(entry: dict[str, Any], target_file: Path) -> bool:
+    """Report whether a manifest-vouched user Excel file exists after SharePoint property mutation.
 
-    Review copies may have been deleted by the keep-N policy, so they do not count.
+    SharePoint injects Office document properties into `.xlsx` files after upload and syncs the
+    modified bytes back through OneDrive, changing both byte length and SHA256 without altering
+    workbook rows (OPEN-ITEMS PUB-2). Once a daily manifest has vouched for a user workbook,
+    a non-empty file at that path counts as present and immutable.
+
+    Args:
+        entry: File metadata dict from a daily manifest.
+        target_file: Resolved target file path under the publish directory.
+
+    Returns:
+        True when `entry` is a user `.xlsx` deliverable and `target_file` is non-empty on disk.
+    """
+    return (
+        entry.get("kind") == "users"
+        and str(entry.get("path") or "").lower().endswith(".xlsx")
+        and target_file.is_file()
+        and target_file.stat().st_size > 0
+    )
+
+
+def _manifest_complete(target: Path, manifest: dict[str, Any]) -> bool:
+    """Check that every file in the manifest is still at the target with the expected size.
+
+    Review copies may have been deleted by the keep-N policy, so they do not count. Vouched
+    user `.xlsx` workbooks allow SharePoint post-upload property size changes as long as the
+    file remains non-empty on disk.
 
     Args:
         target: Target directory.
         manifest: Daily manifest.
 
     Returns:
-        True when all files are present.
+        True when all required files are present.
     """
     for f in manifest.get("files", []):
         if f.get("kind") == "review":
             continue
         p = target / f["path"]
+        if _is_vouched_office_xlsx(f, p):
+            continue
         if not p.is_file() or p.stat().st_size != f.get("size"):
             return False
     return True
@@ -815,7 +842,9 @@ def _publish(day: date, tgt: Path, *, dry_run: bool, force: bool,
         dst = tgt / item.path
         prior = vouched.get(item.path)
         try:
-            if prior and dst.is_file() and sha256_file(dst) == prior.get("sha256"):
+            if prior and dst.is_file() and (
+                sha256_file(dst) == prior.get("sha256") or _is_vouched_office_xlsx(prior, dst)
+            ):
                 # The manifest already vouches for this file: keep it and do not rebuild (a review copy changes on every build).
                 item.size, item.sha256 = prior.get("size"), prior.get("sha256")
                 item.rows, item.members = prior.get("rows"), prior.get("members")

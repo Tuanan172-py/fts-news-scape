@@ -372,7 +372,120 @@ PROBE_ACTION = {
                  "xem research_publish.py status, kiểm OneDrive", "/log 15"),
     "publish": ("chuyên viên không thấy dữ liệu mới trên SharePoint",
                 "xem docs/operations/publisher.md mục Xử lý sự cố", "/log 15"),
+    "analysis_lag": ("tin mới cào trong phiên bị dồn hàng chờ chưa qua phân tích",
+                     "kiểm breaker provider, nhả đợt PARKED kẹt hoặc gọi /run", "/status"),
 }
+
+
+def probe_analysis_lag(
+    db_path: Path,
+    cfg: dict | None = None,
+    *,
+    now=None,
+    exclude: set[str] | None = None,
+) -> ProbeResult:
+    """Measure intraday analysis latency and alert when hot articles stall without DoD progress.
+
+    Checks articles captured within `window_hours` against passing rows in `agent_outputs` and
+    `l1_outputs`. Flags an error when at least `min_captured` articles arrived while zero
+    articles completed analysis and the oldest hot article exceeds `max_hot_lag_minutes`, or a
+    warning when the hot-lane waiting age breaches `max_hot_lag_minutes` inside `hours`.
+
+    Args:
+        db_path: Path of `monocle.db`.
+        cfg: The `analysis_lag` section under `probes`.
+        now: Reference timestamp in Vietnam time.
+        exclude: Optional set of reserved or exhausted article identifiers to skip.
+
+    Returns:
+        The ProbeResult named `analysis_lag`.
+    """
+    from src.agent.article_contract import analyzed_l1_sql
+
+    cfg = cfg or {}
+    ref_now = now or now_vn()
+    window_h = float(cfg.get("window_hours", 6.0))
+    max_lag_m = float(cfg.get("max_hot_lag_minutes", 45.0))
+    min_cap = int(cfg.get("min_captured", 10))
+    h0, h1 = (cfg.get("hours") or [7, 22])[:2]
+    cutoff_iso = (ref_now - timedelta(hours=window_h)).isoformat(timespec="seconds")
+    skip = exclude or set()
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+        try:
+            has_ag = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_outputs'"
+            ).fetchone() is not None
+            has_l1 = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='l1_outputs'"
+            ).fetchone() is not None
+            if not has_ag or not has_l1:
+                return ProbeResult("analysis_lag", True, "info", "Chưa có bảng đầu ra phân tích.")
+            cap_rows = conn.execute(
+                "SELECT url_title_hash, fetched_at FROM articles WHERE fetched_at >= ?",
+                (cutoff_iso,),
+            ).fetchall()
+            analyzed_recent = int(
+                conn.execute(
+                    "SELECT COUNT(DISTINCT article_id) FROM agent_outputs "
+                    "WHERE dod_pass = 1 AND created_at >= ?",
+                    (cutoff_iso,),
+                ).fetchone()[0]
+                or 0
+            )
+            pending_ts: list[float] = []
+            if cap_rows:
+                aids = [r[0] for r in cap_rows if r[0] and r[0] not in skip]
+                done_ids: set[str] = set()
+                l1_cond = analyzed_l1_sql("o")
+                for i in range(0, len(aids), 500):
+                    part = aids[i:i + 500]
+                    marks = ",".join("?" * len(part))
+                    sql = (
+                        f"SELECT o.article_id FROM l1_outputs o "
+                        f"JOIN agent_outputs g ON g.article_id = o.article_id "
+                        f"WHERE o.article_id IN ({marks}) AND {l1_cond} AND g.dod_pass = 1"
+                    )
+                    for row in conn.execute(sql, part):
+                        done_ids.add(row[0])
+                for aid, f_raw in cap_rows:
+                    if not aid or aid in skip or aid in done_ids:
+                        continue
+                    ts = parse_iso(f_raw)
+                    if ts is not None:
+                        pending_ts.append(max(0.0, (ref_now - ts).total_seconds() / 60.0))
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return ProbeResult("analysis_lag", True, "info", f"Chưa đo được độ trễ phân tích: {exc}")
+
+    n_cap = len(cap_rows)
+    n_hot = len(pending_ts)
+    oldest_m = max(pending_ts) if pending_ts else 0.0
+    in_hours = h0 <= ref_now.hour < h1
+    if in_hours and n_cap >= min_cap and analyzed_recent == 0 and oldest_m > max_lag_m:
+        return ProbeResult(
+            "analysis_lag",
+            False,
+            "error",
+            f"Đứng phân tích {window_h:.0f}h qua: cào {n_cap} bài, 0 bài qua DoD, "
+            f"cũ nhất {oldest_m:.0f} phút (> {max_lag_m:.0f}).",
+        )
+    if in_hours and n_hot > 0 and oldest_m > max_lag_m:
+        return ProbeResult(
+            "analysis_lag",
+            False,
+            "warn",
+            f"Làn nóng chờ {n_hot} bài, cũ nhất {oldest_m:.0f} phút (> {max_lag_m:.0f}); "
+            f"qua DoD {analyzed_recent} bài/{window_h:.0f}h.",
+        )
+    return ProbeResult(
+        "analysis_lag",
+        True,
+        "info",
+        f"Làn nóng chờ {n_hot} bài (cũ nhất {oldest_m:.0f} phút), qua DoD {analyzed_recent} bài/{window_h:.0f}h.",
+    )
 
 
 def source_yield(conn: sqlite3.Connection, now, *, window_minutes: int = 120,

@@ -36,10 +36,11 @@ def _is_owner_alive(owner: str) -> bool:
         return True
     try:
         pid = int(pid_str)
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError):
+    except ValueError:
         return False
+    from src.core.proclock import pid_is_alive
+
+    return pid_is_alive(pid)
 
 
 def _lock_is_stale(ts_iso: str, stale_seconds: int) -> bool:

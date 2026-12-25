@@ -56,18 +56,9 @@ def is_process_running(pid: int) -> bool:
     Returns:
         True if the process is running, otherwise False.
     """
-    if pid <= 0:
-        return False
-    try:
-        import psutil
+    from src.core.proclock import pid_is_alive
 
-        return psutil.pid_exists(pid)
-    except ImportError:
-        try:
-            os.kill(pid, 0)
-            return True
-        except (OSError, SystemError):
-            return False
+    return pid_is_alive(pid)
 
 
 class PipelineLock:
@@ -269,11 +260,11 @@ def load_standing_order() -> dict[str, Any]:
         Standing order data as a dict.
     """
     if not STANDING_ORDER_PATH.exists():
-        # Default to level L1 when the file is not configured.
+        # Fail safe to level L0 when the mandate file is absent (ADR-0026).
         return {
-            "level": "L1",
+            "level": "L0",
             "model": "gemini-4-hydrogen-low",
-            "valid_until": "2099-12-31",
+            "valid_until": "",
             "max_limit": 100,
         }
 
@@ -289,8 +280,8 @@ def load_standing_order() -> dict[str, Any]:
                 data[k.strip()] = v.strip().strip("'\"")
         return data
     except Exception as exc:
-        print(f"⚠️ Lỗi đọc standing order: {exc}. Dùng mức L1 mặc định.")
-        return {"level": "L1", "model": "gemini-4-hydrogen-low"}
+        print(f"⚠️ Lỗi đọc standing order: {exc}. Dùng mức L0 an toàn mặc định.")
+        return {"level": "L0", "model": "gemini-4-hydrogen-low"}
 
 
 def run_tick(args: argparse.Namespace) -> int:

@@ -21,9 +21,13 @@ DEFAULTS: dict[str, Any] = {
                "flush_windows": ["07:15-07:45", "08:15-08:40", "12:15-12:45", "15:15-15:45",
                                  "17:15-17:45"],
                "lookback_days": 3,
+               "hot_window_hours": 6, "hot_threshold": 25,
+               "hot_max_age_minutes": 25, "hot_hours": [6, 22],
                "backlog": {"enabled": False, "hours": [19, 7], "weekend_all_day": True,
                            "pick_every_seconds": 600}},
     "wave": {"runner": "agy", "limit": 100, "batch": 50, "concurrency": 2,
+             "hot_limit": 50, "hot_batch": 25, "reuse_agy_profile": True,
+             "parked_auto_release_minutes": 60, "parked_max_hold_minutes": 240,
              "max_repair_rounds": 2, "max_attempts_per_article": 2, "cooldown_minutes": 30,
              "progress_silence_minutes": 25, "min_free_gb": 5,
              "deadlines_minutes": {"preflight": 2, "prepare": 5, "analyze": 45,
@@ -41,8 +45,11 @@ DEFAULTS: dict[str, Any] = {
     "supervisor": {"manage_capture": True, "restart_backoff_seconds": [10, 30, 60, 120, 300],
                    "max_restarts": 5, "restart_window_minutes": 30},
     "probes": {"capture_stale_minutes": 30, "capture_hours": [7, 22],
-               "dead_letter_alert_delta": 50},
+               "dead_letter_alert_delta": 50,
+               "analysis_lag": {"window_hours": 6, "max_hot_lag_minutes": 45,
+                                "min_captured": 10, "hours": [7, 22]}},
     "alerts": {"dedup_minutes": 30, "push_wave_info": False},
+    "watchlist_alerts": {"enabled": True, "max_per_session": 5, "re_alert_on_correction": True},
     "telegram": {"poll_timeout_seconds": 25},
 }
 
@@ -143,7 +150,7 @@ def load_secrets(paths: OpsPaths) -> dict[str, str]:
     """Read secrets from `secrets/ops.env`, with environment variables taking precedence.
 
     Keys in use: `NEWS_SCAPE_TG_TOKEN`, `NEWS_SCAPE_TG_CHAT_IDS` (comma-separated),
-    `NEWS_SCAPE_HC_URL`.
+    `NEWS_SCAPE_HC_URL`, `NEWS_SCAPE_SUB_TG_TOKEN`, `NEWS_SCAPE_SUB_TG_CHAT_MAP`.
 
     Args:
         paths: Operations paths.
@@ -159,7 +166,8 @@ def load_secrets(paths: OpsPaths) -> dict[str, str]:
                 continue
             k, v = line.split("=", 1)
             out[k.strip()] = v.strip().strip("'\"")
-    for key in ("NEWS_SCAPE_TG_TOKEN", "NEWS_SCAPE_TG_CHAT_IDS", "NEWS_SCAPE_HC_URL"):
+    for key in ("NEWS_SCAPE_TG_TOKEN", "NEWS_SCAPE_TG_CHAT_IDS", "NEWS_SCAPE_HC_URL",
+                "NEWS_SCAPE_SUB_TG_TOKEN", "NEWS_SCAPE_SUB_TG_CHAT_MAP"):
         if os.environ.get(key):
             out[key] = os.environ[key]
     return out

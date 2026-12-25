@@ -312,9 +312,12 @@ class WaveSteps:
             excl_path = self._log(spec, "prepare").with_name("exclude.txt")
             excl_path.parent.mkdir(parents=True, exist_ok=True)
             excl_path.write_text("\n".join(sorted(exclude)), encoding="utf-8")
-            limit = min(int(w["limit"]), load_order(self.paths.standing_order).max_limit)
+            is_hot_wave = spec.trigger in ("T_HOT", "T2_TIER1", "T_PRI")
+            raw_limit = int(w.get("hot_limit", w["limit"])) if is_hot_wave else int(w["limit"])
+            raw_batch = int(w.get("hot_batch", w["batch"])) if is_hot_wave else int(w["batch"])
+            limit = min(raw_limit, load_order(self.paths.standing_order).max_limit)
             res = self._run(spec, "prepare", "--wave", spec.wave_id, "--runner", spec.provider,
-                            "--limit", str(limit), "--batch", str(w["batch"]),
+                            "--limit", str(limit), "--batch", str(raw_batch),
                             "--date", spec.target_date, "--exclude-file", str(excl_path),
                             parent=parent)
             m = self.manifest(spec.wave_id)
@@ -596,6 +599,99 @@ class WaveSteps:
                         if aid:
                             received.add(aid)
         return [aid for aid in ids if aid in received]
+
+    def salvage_parked_wave(
+        self,
+        wave_id: str,
+        *,
+        reason: str,
+        refund_attempts: bool = True,
+    ) -> dict[str, int]:
+        """Salvage valid outputs from a parked wave, then cancel it and refund unanalyzed attempts.
+
+        Expands and loads any existing batch outputs on a best-effort basis when `monocle.db` is
+        present, prunes verified completed articles from `ops_article_attempts`, clears
+        `resume_on_breaker = 0`, and refunds one attempt for uncompleted wave articles.
+
+        Args:
+            wave_id: Identifier of the parked or failed wave to salvage.
+            reason: Cancellation rationale recorded on the wave row.
+            refund_attempts: Decrement attempt counters for uncompleted wave articles.
+
+        Returns:
+            Summary counts returned by `OpsStore.cancel_and_salvage_wave` plus `salvaged`.
+        """
+        w_row = self.store.wave(wave_id)
+        if w_row is None or w_row["status"] in ("DONE", "CANCELLED"):
+            return {
+                "cancelled": 0,
+                "wave_articles": 0,
+                "pruned_completed": 0,
+                "refunded": 0,
+                "salvaged": 0,
+            }
+        provider = str(w_row["provider"] or "opencode")
+        spec = WaveSpec(
+            wave_id=wave_id,
+            target_date=str(w_row["target_date"] or ""),
+            trigger=str(w_row["trigger"] or "salvage"),
+            level=str(w_row["level"] or "L1"),
+            provider=provider,
+            attempt=int(w_row["attempt"] or 0),
+        )
+        monocle_db = self.paths.data_dir / "monocle.db"
+        if self._has_outputs(wave_id) and monocle_db.is_file():
+            self.executor(
+                python_cmd(
+                    SCRIPTS / "article_run.py",
+                    "--wave",
+                    wave_id,
+                    "--runner",
+                    provider,
+                    "--finish",
+                    "--only",
+                    "expand",
+                ),
+                cwd=PROJECT_ROOT,
+                log_path=self._log(spec, "salvage_expand"),
+                deadline_s=self._deadline("finish"),
+                stop_fn=None,
+            )
+            self.executor(
+                python_cmd(
+                    SCRIPTS / "article_run.py",
+                    "--wave",
+                    wave_id,
+                    "--runner",
+                    provider,
+                    "--finish",
+                    "--only",
+                    "ingest",
+                    "--min-coverage",
+                    "0.0",
+                ),
+                cwd=PROJECT_ROOT,
+                log_path=self._log(spec, "salvage_ingest"),
+                deadline_s=self._deadline("finish"),
+                stop_fn=None,
+            )
+        completed = self._completed_article_ids(wave_id)
+        info = self.store.cancel_and_salvage_wave(
+            wave_id,
+            reason=reason,
+            completed_ids=completed,
+            refund_attempts=refund_attempts,
+        )
+        info["salvaged"] = len(completed)
+        self.store.emit(
+            "wave.salvaged",
+            f"{wave_id}: thu hồi {len(completed)} bài, hoàn {info['refunded']} lượt thử — {reason}",
+            level="warn",
+            actor="daemon",
+            wave_id=wave_id,
+            data=info,
+        )
+        return info
 
     def finalize(self, spec: WaveSpec, status: str, reason: str, *,
                  resume_on_breaker: bool = False, counts_as_failure: bool = False,

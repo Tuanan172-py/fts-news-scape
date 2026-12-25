@@ -17,6 +17,49 @@ def lock_owner() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
 
 
+def pid_is_alive(pid: int) -> bool:
+    """Check whether an operating-system process with identifier `pid` is currently running.
+
+    Uses `psutil.pid_exists` when installed, and uses Win32 `OpenProcess` plus
+    `GetExitCodeProcess` on Windows when `psutil` is absent because `os.kill(pid, 0)` sends
+    `CTRL_C_EVENT` (`0`) to the console group on Windows instead of probing liveness.
+
+    Args:
+        pid: Process identifier to probe.
+
+    Returns:
+        True when the process exists and has not exited, otherwise False.
+    """
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        import psutil
+
+        return bool(psutil.pid_exists(pid))
+    except ImportError:
+        if os.name == "nt":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == 259
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except (OSError, SystemError):
+            return False
+
+
 CAPTURE_LOCK_NAME = "capture.lock"
 # Lock one byte far from the content so other processes can still read the lock owner identity.
 _LOCK_OFFSET = 1 << 20

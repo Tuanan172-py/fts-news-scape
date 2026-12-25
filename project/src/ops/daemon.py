@@ -14,9 +14,9 @@ from src.ops.breakers import Breakers
 from src.ops.config import OpsPaths
 from src.ops.order import PROVIDERS, load_order
 from src.ops.present import alert_card
-from src.ops.probes import (apply_edges, probe_capture, probe_capture_channels, probe_coverage,
-                            probe_db, probe_dead_letter, probe_disk, probe_order, probe_publish,
-                            probe_yield)
+from src.ops.probes import (apply_edges, probe_analysis_lag, probe_capture, probe_capture_channels,
+                            probe_coverage, probe_db, probe_dead_letter, probe_disk, probe_order,
+                            probe_publish, probe_yield)
 from src.ops.sensor import backlog_window, cooldown_active, decide, pick_backlog_date, read_pending
 from src.ops.store import ACTIVE_WAVE_STATUSES, OpsStore, iso, now_vn, parse_iso
 from src.ops.supervisor import CaptureSupervisor
@@ -340,6 +340,13 @@ class OpsDaemon:
                         self.monocle_db,
                         paused=(p.get("capture_channels") or {}).get("paused")),
                     probe_yield(self.monocle_db, p.get("yield")),
+                    probe_analysis_lag(
+                        self.monocle_db,
+                        p.get("analysis_lag"),
+                        exclude=self.store.excluded_article_ids(
+                            int(self.cfg["wave"]["max_attempts_per_article"])
+                        ),
+                    ),
                     probe_order(self.paths.standing_order)]
         pcfg = self.cfg.get("publish") or {}
         if pcfg.get("enabled"):
@@ -490,14 +497,23 @@ class OpsDaemon:
             # not re-read on the operational DB (the selector is heavy and the running wave needs the DB more).
             return
         t0 = time.monotonic()
-        exclude = self.store.excluded_article_ids(
-            int(self.cfg["wave"]["max_attempts_per_article"]))
+        max_att = int(self.cfg["wave"]["max_attempts_per_article"])
+        exclude = self.store.excluded_article_ids(max_att)
+        hot_win_h = float(self.cfg["sensor"].get("hot_window_hours", 6.0))
         reading = read_pending(self.monocle_db, int(self.cfg["sensor"]["lookback_days"]),
-                               with_backlog=self._due("backlog", 1800), exclude=exclude)
+                               with_backlog=self._due("backlog", 1800), exclude=exclude,
+                               hot_window_hours=hot_win_h)
+        if self._reap_stale_parked_waves(hot_pending=reading.hot_count > 0):
+            exclude = self.store.excluded_article_ids(max_att)
+            reading = read_pending(self.monocle_db, int(self.cfg["sensor"]["lookback_days"]),
+                                   with_backlog=False, exclude=exclude,
+                                   hot_window_hours=hot_win_h)
         fire, rule, reason = decide(reading, self.cfg["sensor"], force=force)
         cached = json.loads(self.store.get_state("sensor:last") or "{}")
         snapshot = {"at": iso(), "per_date": reading.per_date, "total": reading.total,
                     "oldest_age_min": reading.oldest_age_minutes(),
+                    "hot_count": reading.hot_count,
+                    "oldest_hot_age_min": reading.oldest_hot_age_minutes(),
                     "backlog_all": reading.backlog_all if reading.backlog_all is not None
                     else cached.get("backlog_all"), "reason": reason,
                     "excluded": len(exclude), "took_s": round(time.monotonic() - t0, 1)}
@@ -562,7 +578,7 @@ class OpsDaemon:
                                     f"chạy tiếp", wave_id=w["wave_id"])
                 self._retry_wave_locked(w["wave_id"], provider_override=resume_provider)
                 return
-        target = reading.target_date
+        target = reading.preferred_target_date(rule)
         if not fire:
             backlog = self._backlog_target(exclude)
             if backlog is None:
@@ -599,6 +615,57 @@ class OpsDaemon:
             return
         self.open_wave(target or now_vn().date().isoformat(),
                        rule, level, provider, order.digest(), reason)
+
+    def _reap_stale_parked_waves(self, *, hot_pending: bool) -> int:
+        """Salvage and cancel stale PARKED waves so reserved articles return to active waves.
+
+        Releases waves parked with `resume_on_breaker = 0` once their parked duration exceeds
+        `wave.parked_auto_release_minutes`, and waves parked longer than
+        `wave.parked_max_hold_minutes` when hot intraday articles are waiting.
+
+        Args:
+            hot_pending: Whether fresh intraday articles are currently awaiting analysis.
+
+        Returns:
+            Number of parked waves salvaged and cancelled.
+        """
+        wcfg = self.cfg.get("wave") or {}
+        rel_min = float(wcfg.get("parked_auto_release_minutes", 60))
+        hold_min = float(wcfg.get("parked_max_hold_minutes", 240))
+        if rel_min <= 0 and hold_min <= 0:
+            return 0
+        now = now_vn()
+        with self.store.conn() as c:
+            parked_rows = c.execute(
+                "SELECT wave_id, resume_on_breaker, updated_at, finished_at, opened_at "
+                "FROM ops_waves WHERE status = 'PARKED' ORDER BY opened_at"
+            ).fetchall()
+        released = 0
+        for row in parked_rows:
+            ref_ts = (
+                parse_iso(row["finished_at"])
+                or parse_iso(row["updated_at"])
+                or parse_iso(row["opened_at"])
+            )
+            if ref_ts is None:
+                continue
+            age_min = (now - ref_ts).total_seconds() / 60.0
+            no_resume = int(row["resume_on_breaker"] or 0) == 0
+            if no_resume and rel_min > 0 and age_min >= rel_min:
+                self.steps.salvage_parked_wave(
+                    row["wave_id"],
+                    reason=f"Tự động giải cứu đợt PARKED dừng chờ sau {age_min:.0f} phút.",
+                    refund_attempts=True,
+                )
+                released += 1
+            elif hot_pending and hold_min > 0 and age_min >= hold_min:
+                self.steps.salvage_parked_wave(
+                    row["wave_id"],
+                    reason=f"Giải cứu đợt PARKED giữ bài {age_min:.0f} phút để nhường làn nóng.",
+                    refund_attempts=True,
+                )
+                released += 1
+        return released
 
     def _backlog_target(self, exclude: set[str]) -> tuple[str, int] | None:
         """Pick the backlog date for rule T4, at most once per `backlog.pick_every_seconds`.

@@ -21,6 +21,9 @@ class SensorReading:
         tier1_count: Pending articles matching Tier-1 watchlist or urgent macro signals.
         oldest_tier1_fetched_at: Fetch time of the longest-waiting Tier-1 pending article.
         priority_targets: Pending on-demand priority refresh targets recorded in `ops.db`.
+        hot_per_date: Pending article count fetched within the hot intraday window per date.
+        hot_count: Total pending articles fetched within the hot intraday window.
+        oldest_hot_fetched_at: Fetch time of the longest-waiting hot pending article.
     """
 
     per_date: list[tuple[str, int]] = field(default_factory=list)
@@ -29,6 +32,9 @@ class SensorReading:
     tier1_count: int = 0
     oldest_tier1_fetched_at: datetime | None = None
     priority_targets: list[str] = field(default_factory=list)
+    hot_per_date: list[tuple[str, int]] = field(default_factory=list)
+    hot_count: int = 0
+    oldest_hot_fetched_at: datetime | None = None
 
     @property
     def total(self) -> int:
@@ -42,6 +48,28 @@ class SensorReading:
             if n > 0:
                 return d
         return None
+
+    @property
+    def hot_target_date(self) -> str | None:
+        """Return the newest date that holds hot intraday pending articles."""
+        for d, n in reversed(self.hot_per_date):
+            if n > 0:
+                return d
+        return None
+
+    def preferred_target_date(self, rule: str) -> str | None:
+        """Select the target date for a triggered wave, prioritizing fresh hot dates over older backlog.
+
+        Args:
+            rule: Trigger rule identifier returned by `decide`.
+
+        Returns:
+            Publication date string for the next wave, or None when nothing is pending.
+        """
+        if self.hot_count > 0 and rule in ("T_HOT", "T2_TIER1", "T_PRI", "T3", "manual"):
+            if self.hot_target_date is not None:
+                return self.hot_target_date
+        return self.target_date
 
     def oldest_age_minutes(self, now: datetime | None = None) -> float | None:
         """Compute the age of the longest-waiting pending article.
@@ -68,6 +96,19 @@ class SensorReading:
         if self.oldest_tier1_fetched_at is None:
             return None
         return ((now or now_vn()) - self.oldest_tier1_fetched_at).total_seconds() / 60.0
+
+    def oldest_hot_age_minutes(self, now: datetime | None = None) -> float | None:
+        """Compute the age of the longest-waiting pending article inside the hot intraday window.
+
+        Args:
+            now: Comparison time.
+
+        Returns:
+            Number of minutes, or None when no hot article is pending.
+        """
+        if self.oldest_hot_fetched_at is None:
+            return None
+        return ((now or now_vn()) - self.oldest_hot_fetched_at).total_seconds() / 60.0
 
 
 def scope_dates(lookback_days: int, now: datetime | None = None) -> list[str]:
@@ -119,7 +160,8 @@ def _load_priority_targets(ops_db: Path | None) -> list[str]:
 def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = None,
                  with_backlog: bool = False,
                  exclude: set[str] | None = None,
-                 ops_db: Path | None = None) -> SensorReading:
+                 ops_db: Path | None = None,
+                 hot_window_hours: float = 6.0) -> SensorReading:
     """Count pending articles with the same selector as `article_pack.load_candidates`.
 
     Articles in `exclude` (belonging to an unfinished wave or out of attempts) are not
@@ -133,12 +175,17 @@ def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = No
         with_backlog: Also count the total pending articles across all dates.
         exclude: Article identifiers to skip.
         ops_db: Optional path to `ops.db` for checking priority refresh requests.
+        hot_window_hours: Capture recency window in hours defining the intraday hot lane.
 
     Returns:
         The SensorReading.
     """
     from scripts.article_pack import load_candidates, tier_of, watchlist_universe
 
+    ref_now = now or now_vn()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=VN_TZ)
+    hot_cutoff = ref_now - timedelta(hours=max(0.0, float(hot_window_hours)))
     reading = SensorReading()
     resolved_ops_db = Path(ops_db) if ops_db else (Path(db_path).parent / "ops.db")
     reading.priority_targets = _load_priority_targets(resolved_ops_db)
@@ -158,8 +205,10 @@ def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = No
     try:
         oldest: datetime | None = None
         oldest_t1: datetime | None = None
+        oldest_hot: datetime | None = None
+        hot_total = 0
         t1_ids: list[str] = []
-        for d in scope_dates(lookback_days, now):
+        for d in scope_dates(lookback_days, ref_now):
             rows = load_candidates(conn, date=d, limit=1_000_000, only_pending=True,
                                    exclude=exclude, with_content=True)
             reading.per_date.append((d, len(rows)))
@@ -169,14 +218,24 @@ def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = No
                     tier_num, _ = tier_of(r["title"] or "", reg, watched, industries)
                     if tier_num == 1:
                         t1_ids.append(r["article_id"])
+            hot_on_date = 0
             for i in range(0, len(ids), 500):
                 chunk = ids[i:i + 500]
                 marks = ",".join("?" * len(chunk))
-                row = conn.execute(f"SELECT MIN(fetched_at) FROM articles "
-                                   f"WHERE url_title_hash IN ({marks})", chunk).fetchone()
-                ts = parse_iso(row[0]) if row else None
-                if ts and (oldest is None or ts < oldest):
-                    oldest = ts
+                for f_raw, in conn.execute(
+                        f"SELECT fetched_at FROM articles WHERE url_title_hash IN ({marks})",
+                        chunk):
+                    ts = parse_iso(f_raw)
+                    if ts is None:
+                        continue
+                    if oldest is None or ts < oldest:
+                        oldest = ts
+                    if hot_window_hours > 0 and ts >= hot_cutoff:
+                        hot_on_date += 1
+                        if oldest_hot is None or ts < oldest_hot:
+                            oldest_hot = ts
+            reading.hot_per_date.append((d, hot_on_date))
+            hot_total += hot_on_date
         for i in range(0, len(t1_ids), 500):
             chunk = t1_ids[i:i + 500]
             marks = ",".join("?" * len(chunk))
@@ -188,6 +247,8 @@ def read_pending(db_path: Path, lookback_days: int, *, now: datetime | None = No
         reading.oldest_fetched_at = oldest
         reading.tier1_count = len(t1_ids)
         reading.oldest_tier1_fetched_at = oldest_t1
+        reading.hot_count = hot_total
+        reading.oldest_hot_fetched_at = oldest_hot
         if with_backlog:
             reading.backlog_all = len(load_candidates(conn, date=None, limit=10_000_000,
                                                       only_pending=True, exclude=exclude,
@@ -336,9 +397,6 @@ def decide(reading: SensorReading, cfg: dict, *, now: datetime | None = None,
     if reading.priority_targets:
         shown = ", ".join(reading.priority_targets[:3])
         return True, "T_PRI", f"Yêu cầu làm tươi ưu tiên ({shown}; {n} bài chờ)."
-    threshold = int(cfg.get("threshold", 100))
-    if n >= threshold:
-        return True, "T1", f"Đủ ngưỡng khối lượng ({n} ≥ {threshold} bài)."
     th0, th1 = (cfg.get("tier1_hours") or [8, 16])[:2]
     if reading.tier1_count > 0 and th0 <= now.hour < th1:
         t1_thresh = int(cfg.get("tier1_threshold", 15))
@@ -356,6 +414,29 @@ def decide(reading: SensorReading, cfg: dict, *, now: datetime | None = None,
                 "T2_TIER1",
                 f"Bài Tier-1 chờ {t1_age:.0f} phút > {t1_max_age:.0f} phút ({reading.tier1_count} bài ưu tiên).",
             )
+    if reading.hot_count > 0:
+        hot_thresh = int(cfg.get("hot_threshold", 25))
+        if reading.hot_count >= hot_thresh:
+            return (
+                True,
+                "T_HOT",
+                f"Đủ ngưỡng làn nóng ({reading.hot_count} ≥ {hot_thresh} bài mới cào).",
+            )
+        hh0, hh1 = (cfg.get("hot_hours") or [6, 22])[:2]
+        hot_age = reading.oldest_hot_age_minutes(now)
+        hot_max_age = float(cfg.get("hot_max_age_minutes", 25))
+        if hot_age is not None and hot_age > hot_max_age and hh0 <= now.hour < hh1:
+            return (
+                True,
+                "T_HOT",
+                f"Bài làn nóng chờ {hot_age:.0f} phút > {hot_max_age:.0f} phút ({reading.hot_count} bài mới).",
+            )
+        hot_win = in_windows(now, cfg.get("flush_windows") or [])
+        if hot_win:
+            return True, "T_HOT", f"Khung giờ vét làn nóng {hot_win} ({reading.hot_count} bài mới)."
+    threshold = int(cfg.get("threshold", 100))
+    if n >= threshold:
+        return True, "T1", f"Đủ ngưỡng khối lượng ({n} ≥ {threshold} bài)."
     h0, h1 = (cfg.get("age_rule_hours") or [0, 24])[:2]
     age = reading.oldest_age_minutes(now)
     max_age = float(cfg.get("max_age_minutes", 90))

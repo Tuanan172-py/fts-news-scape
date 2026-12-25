@@ -49,14 +49,17 @@ def release_stale_waves(*, include_active: bool = False) -> int:
         for r in rows:
             print(f"  * {r[0]}: {r[1]} -> CANCELLED")
 
-        c.execute(
-            f"UPDATE ops_waves "
-            f"SET status = 'CANCELLED', reason = 'Cancelled stale wave to release backlog articles' "
-            f"WHERE {status_clause}"
+    refunded_total = 0
+    for r in rows:
+        info = store.cancel_and_salvage_wave(
+            r[0],
+            reason="Cancelled stale wave to release backlog articles",
+            refund_attempts=True,
         )
+        refunded_total += info["refunded"]
 
     reserved_left = store.reserved_article_ids()
-    print(f"\nMarked {len(rows)} waves as CANCELLED.")
+    print(f"\nMarked {len(rows)} waves as CANCELLED (refunded {refunded_total} article attempts).")
     print(f"Remaining reserved articles in queue: {len(reserved_left):,}")
     return len(rows)
 

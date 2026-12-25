@@ -302,6 +302,40 @@ def cmd_status(args: argparse.Namespace) -> None:
     """, (target_date,))
     last_gold_ts = cur.fetchone()[0]
 
+    # Measure recent 24h analysis lag percentiles and 6h hot-lane pending count.
+    hot_cutoff_iso = (datetime.now() - timedelta(hours=6)).isoformat(timespec="seconds")
+    lag_cutoff_iso = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
+    hot_pending_6h = 0
+    lag_median_m: float | None = None
+    lag_p75_m: float | None = None
+    try:
+        cur.execute(
+            f"SELECT count(*) FROM articles a WHERE a.fetched_at >= ? "
+            f"AND NOT EXISTS (SELECT 1 FROM l1_outputs o "
+            f"WHERE o.article_id = a.url_title_hash AND {ANALYZED_L1}) "
+            f"AND NOT EXISTS (SELECT 1 FROM agent_outputs g "
+            f"WHERE g.article_id = a.url_title_hash AND g.dod_pass = 1)",
+            (hot_cutoff_iso,),
+        )
+        hot_pending_6h = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            "SELECT a.fetched_at, MIN(g.created_at) FROM agent_outputs g "
+            "JOIN articles a ON a.url_title_hash = g.article_id "
+            "WHERE g.dod_pass = 1 AND g.created_at >= ? AND a.fetched_at IS NOT NULL "
+            "GROUP BY a.url_title_hash",
+            (lag_cutoff_iso,),
+        )
+        lags_m = sorted(
+            max(0.0, (_local_naive(done_ts) - _local_naive(fetch_ts)).total_seconds() / 60.0)
+            for fetch_ts, done_ts in cur.fetchall()
+            if fetch_ts and done_ts
+        )
+        if lags_m:
+            lag_median_m = lags_m[len(lags_m) // 2]
+            lag_p75_m = lags_m[min(len(lags_m) - 1, int(len(lags_m) * 0.75))]
+    except Exception:  # noqa: BLE001 — optional lag telemetry must never break radar status
+        pass
+
     manifest = latest_wave()
     wave = wave_state(conn, manifest) if manifest else None
     conn.close()
@@ -313,6 +347,12 @@ def cmd_status(args: argparse.Namespace) -> None:
           f"({pct:.1f}%) · nội dung đạt {covered['agent_outputs']:,}")
     print(f"   • Chờ phân tích                  : {pending_today:,} bài có gói Silver, "
           f"chưa được mô hình phân tích (bản code-first không tính)")
+    lag_txt = (
+        f"trung vị {lag_median_m:.0f}p · p75 {lag_p75_m:.0f}p (24h)"
+        if lag_median_m is not None and lag_p75_m is not None
+        else "chưa có mẫu hoàn tất trong 24h"
+    )
+    print(f"   • Làn nóng (cào ≤6h) & độ trễ    : {hot_pending_6h:,} bài nóng chờ · {lag_txt}")
     if thin_today:
         print(f"   • Bài mỏng chờ Silver             : {thin_today:,} bài không đủ hai "
               f"đoạn đạt độ dài trích dẫn, packer loại khỏi đợt (không tốn token)")

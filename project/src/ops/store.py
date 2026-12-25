@@ -546,6 +546,81 @@ class OpsStore:
                 ).rowcount
         return removed
 
+    def cancel_and_salvage_wave(
+        self,
+        wave_id: str,
+        *,
+        reason: str,
+        completed_ids: list[str] | set[str] | tuple[str, ...] = (),
+        refund_attempts: bool = True,
+    ) -> dict[str, int]:
+        """Cancel a parked or failed wave atomically while pruning completed and refunding stalled attempts.
+
+        Clears `resume_on_breaker = 0` alongside `status = 'CANCELLED'` so automatic breaker
+        resumption never reopens a released wave, and refunds one attempt for unanalyzed
+        articles when the stall was caused by provider or operational suspension.
+
+        Args:
+            wave_id: Wave identifier to cancel.
+            reason: Cancellation rationale recorded in `ops_waves`.
+            completed_ids: Article identifiers verified complete before cancellation.
+            refund_attempts: Decrement `ops_article_attempts` by one for unanalyzed articles.
+
+        Returns:
+            Dict reporting `cancelled`, `wave_articles`, `pruned_completed`, and `refunded` counts.
+        """
+        completed = set(completed_ids)
+        stamp = iso()
+        pruned = 0
+        refunded = 0
+        with self.conn() as c:
+            wave_row = c.execute(
+                "SELECT status FROM ops_waves WHERE wave_id = ?", (wave_id,)
+            ).fetchone()
+            if wave_row is None or wave_row["status"] in RELEASED_WAVE_STATUSES:
+                return {
+                    "cancelled": 0,
+                    "wave_articles": 0,
+                    "pruned_completed": 0,
+                    "refunded": 0,
+                }
+            wave_aids = [
+                r[0]
+                for r in c.execute(
+                    "SELECT article_id FROM ops_wave_articles WHERE wave_id = ?",
+                    (wave_id,),
+                ).fetchall()
+            ]
+            c.execute(
+                "UPDATE ops_waves SET status = 'CANCELLED', resume_on_breaker = 0, "
+                "finished_at = ?, updated_at = ?, reason = ? WHERE wave_id = ?",
+                (stamp, stamp, (reason or "")[:500], wave_id),
+            )
+            for aid in wave_aids:
+                if aid in completed:
+                    pruned += c.execute(
+                        "DELETE FROM ops_article_attempts WHERE article_id = ?",
+                        (aid,),
+                    ).rowcount
+                elif refund_attempts:
+                    cur = c.execute(
+                        "UPDATE ops_article_attempts SET attempts = MAX(0, attempts - 1), "
+                        "updated_at = ? WHERE article_id = ? AND attempts > 0",
+                        (stamp, aid),
+                    )
+                    if cur.rowcount:
+                        refunded += 1
+                    c.execute(
+                        "DELETE FROM ops_article_attempts WHERE article_id = ? AND attempts <= 0",
+                        (aid,),
+                    )
+        return {
+            "cancelled": 1,
+            "wave_articles": len(wave_aids),
+            "pruned_completed": pruned,
+            "refunded": refunded,
+        }
+
     def reserved_article_ids(self) -> set[str]:
         """List articles that belong to a wave with an unfinished lifecycle (running, PARKED, FAILED).
 

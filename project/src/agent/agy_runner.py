@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -377,6 +380,24 @@ def build_sandbox_profile(
     }
 
 
+def _load_reuse_profile_default() -> bool:
+    """Read the `wave.reuse_agy_profile` flag from `config/ops.yaml`, defaulting to True.
+
+    Returns:
+        Boolean preference for reusing worker sandbox profiles across wave batches.
+    """
+    try:
+        from src.ops.config import load_config
+
+        cfg = load_config()
+        val = (cfg.get("wave") or {}).get("reuse_agy_profile")
+        if val is not None:
+            return bool(val)
+    except Exception:  # noqa: BLE001 — optional config read must not break runner init
+        pass
+    return True
+
+
 class AgyRunner:
     """Orchestrate and run cognitive task packets through the Antigravity CLI.
 
@@ -386,6 +407,7 @@ class AgyRunner:
         model: Pinned model identifier.
         timeout_seconds: Maximum wait time for one call.
         cleanup_profile: Whether to delete per-batch sandbox directories after execution.
+        reuse_profile: Whether `run_batch` reuses pooled worker profiles keyed by prefix hash.
     """
 
     def __init__(
@@ -396,6 +418,7 @@ class AgyRunner:
         model: str = DEFAULT_MODEL,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         cleanup_profile: bool = True,
+        reuse_profile: bool = False,
     ):
         """Initialize the AgyRunner with isolated directory settings.
 
@@ -405,6 +428,7 @@ class AgyRunner:
             model: Model identifier to use.
             timeout_seconds: Maximum time to wait for a response.
             cleanup_profile: Delete per-batch profile and work directories after completion.
+            reuse_profile: Reuse pooled worker slot directories per `(agent, prefix_hash)`.
         """
         local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         self.profile_root = profile_root or (local_app / "news-scape" / "agy_profiles")
@@ -412,9 +436,41 @@ class AgyRunner:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.cleanup_profile = cleanup_profile
+        self.reuse_profile = reuse_profile
+        self._slot_lock = threading.Lock()
+        self._slot_pools: dict[str, queue.Queue[int]] = {}
+        self._slot_counts: dict[str, int] = {}
 
         self.profile_root.mkdir(parents=True, exist_ok=True)
         self.work_root.mkdir(parents=True, exist_ok=True)
+
+    def _checkout_profile_slot(self, pool_key: str) -> tuple[int, Path]:
+        """Acquire an idle worker profile slot for `pool_key`, allocating a new slot if all are busy.
+
+        Args:
+            pool_key: Identifier combining agent name and prefix hash.
+
+        Returns:
+            Pair of (slot index, profile directory path).
+        """
+        with self._slot_lock:
+            q = self._slot_pools.setdefault(pool_key, queue.Queue())
+            try:
+                slot = q.get_nowait()
+            except queue.Empty:
+                slot = self._slot_counts.get(pool_key, 0)
+                self._slot_counts[pool_key] = slot + 1
+        return slot, self.profile_root / f"pool_{pool_key}_s{slot}"
+
+    def _checkin_profile_slot(self, pool_key: str, slot: int) -> None:
+        """Return a worker profile slot to the idle pool for reuse by subsequent batches.
+
+        Args:
+            pool_key: Identifier combining agent name and prefix hash.
+            slot: Slot index previously checked out.
+        """
+        with self._slot_lock:
+            self._slot_pools.setdefault(pool_key, queue.Queue()).put(slot)
 
     def run_batch(
         self,
@@ -423,6 +479,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         core_text: str | None = None,
+        reuse_profile: bool | None = None,
         mock_subprocess: Any | None = None,
     ) -> AgyExecutionResult:
         """Run one batch and record an `agent` span when the daemon trace context exists.
@@ -432,6 +489,7 @@ class AgyRunner:
             task_path: Path of the input task.json file.
             out_dir: Directory that receives the output files.
             core_text: Canonical system prefix text.
+            reuse_profile: Override pooled worker profile reuse for this batch.
             mock_subprocess: Mock of the command call, for tests.
 
         Returns:
@@ -445,6 +503,7 @@ class AgyRunner:
                           batch=batch_id, model=self.model, entrypoint="agy -p=",
                           input_ref=str(task_path)) as sp:
             res = self._run_batch_impl(batch_id, task_path, out_dir, core_text=core_text,
+                                       reuse_profile=reuse_profile,
                                        mock_subprocess=mock_subprocess)
             meta: dict[str, Any] = {}
             if res.status in ("OK", "PARTIAL"):
@@ -475,6 +534,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         core_text: str | None = None,
+        reuse_profile: bool | None = None,
         mock_subprocess: Any | None = None,
     ) -> AgyExecutionResult:
         """Analyze one article batch and write the results to files.
@@ -484,6 +544,7 @@ class AgyRunner:
             task_path: Path of the input task.json file.
             out_dir: Directory that receives the output files.
             core_text: Canonical system prefix text.
+            reuse_profile: Override pooled worker profile reuse for this batch.
             mock_subprocess: Mock of the command call, for tests.
 
         Returns:
@@ -491,6 +552,7 @@ class AgyRunner:
         """
         start_time = time.time()
         out_dir.mkdir(parents=True, exist_ok=True)
+        use_pool = self.reuse_profile if reuse_profile is None else bool(reuse_profile)
 
         if core_text is None:
             if not CORE_PATH.exists():
@@ -516,9 +578,16 @@ class AgyRunner:
             )
 
         # Prepare the empty working directory and the sandboxed worker profile.
-        profile_dir = self.profile_root / batch_id
         work_dir = self.work_root / batch_id
         work_dir.mkdir(parents=True, exist_ok=True)
+        pool_key = ""
+        pool_slot = -1
+        if use_pool:
+            p_digest = hashlib.sha256((core_text or "").encode("utf-8")).hexdigest()[:12]
+            pool_key = f"article-processor_{p_digest}"
+            pool_slot, profile_dir = self._checkout_profile_slot(pool_key)
+        else:
+            profile_dir = self.profile_root / batch_id
         build_sandbox_profile(profile_dir, core_text, work_dir=work_dir)
 
         res: AgyExecutionResult | None = None
@@ -535,7 +604,18 @@ class AgyRunner:
             )
             return res
         finally:
-            if self.cleanup_profile:
+            if use_pool:
+                if self.cleanup_profile:
+                    _safe_rmtree(work_dir)
+                if res is not None and res.status == "VIOLATION":
+                    viol_dir = self.profile_root / f"violation_{batch_id}"
+                    _safe_rmtree(viol_dir)
+                    try:
+                        shutil.move(str(profile_dir), str(viol_dir))
+                    except OSError:
+                        _safe_rmtree(profile_dir)
+                self._checkin_profile_slot(pool_key, pool_slot)
+            elif self.cleanup_profile:
                 _safe_rmtree(work_dir)
                 if res is None or res.status != "VIOLATION":
                     _safe_rmtree(profile_dir)
@@ -889,6 +969,7 @@ class AgyRunner:
         out_dir: Path,
         *,
         concurrency: int = 2,
+        reuse_profile: bool | None = None,
     ) -> dict[str, Any]:
         """Run all article batches of a wave in parallel.
 
@@ -896,12 +977,14 @@ class AgyRunner:
             manifest_data: Content of the manifest file wave_<wave>.json.
             out_dir: Directory that receives the output files.
             concurrency: Maximum number of parallel workers.
+            reuse_profile: Reuse pooled worker profiles across batches; None reads `ops.yaml`.
 
         Returns:
             Summary report of the whole wave.
         """
         batches = manifest_data.get("batches", [])
         wave = manifest_data.get("wave", "unknown")
+        wave_reuse = _load_reuse_profile_default() if reuse_profile is None else bool(reuse_profile)
         results: list[AgyExecutionResult] = []
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as executor:
@@ -912,7 +995,13 @@ class AgyRunner:
                 if not task_file_str:
                     task_file_str = str(paths.article_packets_dir() / f"{bid}.task.json")
                 tpath = paths.resolve_data_path(task_file_str)
-                future = executor.submit(self.run_batch, bid, tpath, out_dir)
+                future = executor.submit(
+                    self.run_batch,
+                    bid,
+                    tpath,
+                    out_dir,
+                    reuse_profile=wave_reuse,
+                )
                 future_to_batch[future] = bid
 
             for future in concurrent.futures.as_completed(future_to_batch):

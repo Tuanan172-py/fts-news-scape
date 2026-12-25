@@ -239,13 +239,13 @@ class LocalLock:
         Returns:
             True when the owner pid exists.
         """
-        import psutil
+        from src.core.proclock import pid_is_alive
 
         try:
             pid = int(self.path.read_text().strip() or 0)
         except (OSError, ValueError):
             return False
-        return pid > 0 and psutil.pid_exists(pid)
+        return pid_is_alive(pid)
 
     def __exit__(self, *exc: object) -> None:
         """Release the lock file on context exit.

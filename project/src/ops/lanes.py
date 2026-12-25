@@ -9,7 +9,9 @@ LANES = (AUTO, BACKLOG, BENCH)
 
 # Lane by value of the `ops_waves.trigger` column. Unknown values belong to the auto lane so no daemon wave is missed.
 _TRIGGER_LANE = {
-    "T1": AUTO, "T2": AUTO, "T3": AUTO, "retry": AUTO, "manual": AUTO,
+    "T1": AUTO, "T2": AUTO, "T3": AUTO, "T4": AUTO,
+    "T_HOT": AUTO, "T2_TIER1": AUTO, "T_PRI": AUTO,
+    "retry": AUTO, "manual": AUTO,
     "backlog": BACKLOG, "adhoc": BACKLOG,
     "bench": BENCH,
 }

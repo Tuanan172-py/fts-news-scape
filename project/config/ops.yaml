@@ -9,6 +9,10 @@ sensor:
   age_rule_hours: [6, 22]        # T2 chỉ áp trong khung giờ này; ban đêm chỉ T1
   flush_windows: ["07:15-07:45", "08:15-08:40", "12:15-12:45", "15:15-15:45", "17:15-17:45"]   # T3; mỗi khung đứng ngay trước một khung research_publish
   lookback_days: 3               # phạm vi tự động: hôm nay + N ngày trước (đủ phủ cuối tuần); bài không có ngày đăng tính theo ngày cào
+  hot_window_hours: 6            # làn nóng trong phiên: ưu tiên bài mới cào trong 6 giờ gần nhất trước bài cũ
+  hot_threshold: 25              # đủ 25 bài nóng thì mở ngay đợt nóng, không chờ tích tới 100 bài
+  hot_max_age_minutes: 25        # bài nóng chờ quá 25 phút trong khung giờ giao dịch thì vét ngay
+  hot_hours: [6, 22]             # khung giờ áp luật tuổi làn nóng
   backlog:                       # T4: xử lý tồn đọng ngoài phạm vi, ngày mới nhất trước, bỏ qua bài mỏng
     enabled: true
     hours: [19, 7]               # khung giờ chạy, qua nửa đêm; ban ngày dành cho tin mới
@@ -19,6 +23,11 @@ wave:
   runner: opencode
   limit: 100
   batch: 25
+  hot_limit: 50                  # đợt làn nóng giới hạn 50 bài (2 lô 25 bài) để quay vòng dưới 3 phút
+  hot_batch: 25                  # cỡ lô làn nóng
+  reuse_agy_profile: true        # tái sử dụng profile agy theo slot và prefix_hash để giữ cache và tránh phình đĩa
+  parked_auto_release_minutes: 60  # đợt PARKED không chờ breaker quá mức này thì thu hồi đầu ra hợp lệ và nhả bài
+  parked_max_hold_minutes: 240   # đợt PARKED giữ chỗ quá mức này khi đang có tin nóng chờ thì tự giải cứu và hoàn lượt thử
   concurrency: 2
   opencode_models:
     - opencode/hy4-flash-free#none
@@ -83,6 +92,11 @@ probes:
   capture_stale_minutes: 30
   capture_hours: [7, 22]
   dead_letter_alert_delta: 50
+  analysis_lag:                  # cảnh báo khi bài mới cào chờ quá lâu hoặc không có bài nào qua DoD trong cửa sổ nóng
+    window_hours: 6
+    max_hot_lag_minutes: 45
+    min_captured: 10
+    hours: [7, 22]
   yield:                         # sản lượng từng nguồn so với cùng khung giờ 10 ngày làm việc trước (ADR-0033)
     window_minutes: 120
     lookback_days: 10
@@ -96,6 +110,11 @@ probes:
 alerts:
   dedup_minutes: 30
   push_wave_info: false          # false: đợt bình thường chỉ vào bản tin; tin riêng chỉ khi ngoại lệ
+
+watchlist_alerts:                # kênh Telegram chỉ-đọc đẩy tin khẩn/CBTT theo danh mục người dùng (tách khỏi bot điều khiển)
+  enabled: true                  # chỉ gửi khi có NEWS_SCAPE_SUB_TG_TOKEN và NEWS_SCAPE_SUB_TG_CHAT_MAP
+  max_per_session: 5             # trần số tin đẩy mỗi người dùng trong một phiên giao dịch
+  re_alert_on_correction: true   # cho phép đẩy lại khi có bản đính chính chính thức trên sự kiện đã gửi
 
 telegram:
   poll_timeout_seconds: 25
