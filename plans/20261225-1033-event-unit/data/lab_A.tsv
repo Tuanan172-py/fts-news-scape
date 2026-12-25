@@ -1,0 +1,231 @@
+00-0	E	3	Cùng chuyên án Đồng Nai, thêm chi tiết lực lượng tham gia
+00-1	T	3	Vụ Moneyveo Thanh Hóa, đường dây cho vay khác
+00-2	E	3	Cùng vụ Hoàng Xuân Huy, thêm thủ đoạn khóa iCloud
+00-3	T	3	Vụ Moneyveo Thanh Hóa, khác vụ Đồng Nai
+01-0	T	3	Cùng Nam A Bank nhưng là phát hành riêng lẻ
+01-1	T	3	Cùng ngân hàng nhưng là khung trái phiếu xanh
+01-2	R	3	Cùng lễ ký MOU Norfund, cùng dữ kiện
+01-3	R	3	Cùng lễ ký MOU Norfund, cùng dữ kiện
+02-0	E	2	Cùng thông báo Suối Tiên trả đất, thêm mục đích sử dụng
+02-1	U	2	Quyết định thu hồi của UBND, mốc khác thông báo doanh nghiệp
+03-0	E	3	Cùng giao dịch mua TIN, seed thêm giá trị giao dịch
+04-0	U	3	Chỉ thị Thủ tướng là mốc trước phần giải thích
+04-1	U	3	Phó Thủ tướng giao sửa nghị định, bước tiếp theo
+04-2	U	3	Ban hành Chỉ thị 42, mốc trước phần lý giải
+05-0	E	3	Cùng việc SMC gia hạn lần hai, thêm mục đích vốn
+05-1	T	1	Bài tổng hợp nhiều doanh nghiệp, SMC chỉ là ví dụ chính
+05-2	E	3	Cùng việc SMC gia hạn lần hai, thêm tình hình nợ
+06-0	C	2	Cùng tít, cùng đoạn mở bài gần nguyên văn
+06-1	C	3	Trùng tít và nội dung nguyên văn
+06-2	R	2	Cùng danh sách 32 nhà đầu tư NCB, câu chữ khác
+06-3	T	3	SHB điều chỉnh ESOP, ngân hàng khác
+06-4	C	2	Khác tít nhưng thân bài gần nguyên văn
+06-5	T	2	Bài VietinBank về tín dụng, chỉ chung ngành ngân hàng
+06-6	C	2	Khác tít nhưng thân bài gần nguyên văn
+06-7	C	2	Cùng tít, thân bài gần nguyên văn
+07-0	E	2	Cùng kết quả bế mạc triển lãm, nhấn vào 23 hợp đồng
+07-1	E	2	Cùng họp tổng kết triển lãm, thêm chi tiết hợp đồng
+07-2	E	2	Cùng kết quả triển lãm, thêm thỏa thuận và công nghệ
+07-3	T	2	Bài riêng về khu trưng bày Bộ Công an
+07-4	E	3	Cùng tổng kết triển lãm, cùng khách và hợp đồng
+07-5	T	3	Bài giới thiệu sản phẩm MobiFone tại triển lãm
+08-0	T	3	Cùng VPBank nhưng là nghị quyết cho vay hợp vốn
+08-1	T	3	Cùng VPBank nhưng là lấy ý kiến cổ đông
+08-2	R	2	Cùng giải Nhất VLCA của VPBank, câu chữ khác
+08-3	T	3	Giải VLCA của HDBank, chủ thể khác
+09-0	E	1	Chung bài gốc, bản này mở rộng sang nhiều dự án
+09-1	R	2	Cùng bài quảng bá The Cityon, viết lại mở đầu
+09-2	C	2	Khác tít nhưng mở bài trùng nguyên văn
+10-0	N	3	Cảnh báo lỗ hổng máy chủ, không liên quan
+10-1	N	3	UAV Trung Quốc, không liên quan
+11-0	T	3	Bản tin giá thép định kỳ khác ngày
+11-1	T	3	Bản tin giá thép định kỳ khác ngày
+11-2	T	1	Chỉ chung ngành thép, việc tặng quà Tết
+11-3	T	3	Bản tin giá thép định kỳ khác ngày
+11-4	T	2	Hòa Phát nhận giải, chỉ chung ngành thép
+13-0	N	3	Vụ lừa đảo Nhật Nam, không liên quan
+13-1	U	2	Cùng đợt vốn DIG nhưng số liệu kỳ trước
+13-2	E	3	Cùng báo cáo còn 939 tỷ, thêm kết quả kinh doanh
+13-3	E	3	Cùng báo cáo giải ngân, thêm chủ tịch đăng ký mua
+13-4	T	2	LSG chào bán cổ phiếu, doanh nghiệp khác
+14-0	T	1	Lịch sử đường dây 500kV, chỉ chung ngành điện
+14-1	N	2	Khuyến cáo dùng máy sưởi, không liên quan thủy điện
+14-2	C	2	Cùng tít, đăng cách ba phút, cùng nội dung
+15-0	T	2	Logistics TP.HCM, khác địa phương và sự kiện
+15-1	T	1	Tổng kết kinh tế TP.HCM, chỉ chung chủ đề phát triển
+15-2	C	2	Cùng tít, thân bài gần nguyên văn
+16-0	T	2	Bản tin một phiên 18/12, seed là cả tuần
+16-1	E	2	Cùng kết quả thị trường tuần 14-18/12, góc khác
+16-2	T	3	Bản tin phiên 16/12, khác kỳ
+17-0	E	3	Cùng phiên 14/12, thêm cổ phiếu dẫn dắt
+17-1	T	3	Bản tin phiên 18/12, khác ngày
+17-2	E	3	Cùng phiên 14/12, thêm diễn biến nhóm ngành
+17-3	E	3	Cùng phiên 14/12, thêm chi tiết đà giảm
+17-4	E	3	Cùng phiên 14/12, cùng chỉ số đóng cửa
+17-5	E	1	Cùng phiên 14/12 nhưng nhấn khối ngoại bán ròng
+17-6	E	2	Cùng phiên 14/12, góc cổ phiếu lớn hạ độ cao
+17-7	E	1	Cùng phiên 14/12 nhưng tâm điểm là khối ngoại
+18-0	T	3	Công tác cán bộ Đắk Lắk, tỉnh khác
+18-1	T	3	Bổ nhiệm Công an Lào Cai, việc khác
+18-2	T	3	Nhân sự Đảng ủy cơ quan Trung ương, việc khác
+18-3	C	3	Trùng tít và nội dung nguyên văn
+19-0	R	2	Cùng việc cắm biển 5 khu đất, cùng dữ kiện
+20-0	T	1	Chỉ chung chứng khoán Ấn Độ, việc khác
+20-1	N	2	Cổ phiếu AI châu Á, không liên quan IPO quạt
+21-0	E	3	Cùng đồ án quy hoạch A1-1, mỗi bài chi tiết riêng
+22-0	T	2	Danh sách ba tỉnh, khác số vụ và kỳ
+22-1	R	3	Cùng danh sách 240 trường hợp Thanh Hóa 9-15/11
+22-2	T	3	Phạt nguội Cao Bằng, danh sách khác
+22-3	T	3	Phạt nguội Hưng Yên, danh sách khác
+22-4	T	3	Phạt nguội Ninh Bình, danh sách khác
+22-5	T	2	Thanh Hóa nhưng danh sách 548 xe vi phạm tốc độ
+23-0	R	2	Cùng việc khai trừ, bắt ông Phương, câu chữ khác
+23-1	U	3	Bài hồ sơ nhân vật về quá trình công tác
+24-0	E	2	Cùng vụ Trần Tấn Đạt, thêm động cơ và thủ đoạn
+25-0	R	2	Cùng việc ký Tuyên bố chung ART, cùng dữ kiện
+25-1	R	2	Cùng việc ký Tuyên bố chung ART, cùng dữ kiện
+25-2	R	2	Cùng Tuyên bố chung, câu chữ gần giống
+25-3	U	2	Bài bình luận ý nghĩa sau khi ký ART
+25-4	C	2	Cùng tít, dẫn Tuyên bố chung gần nguyên văn
+25-5	U	3	Chuyên gia phân tích tác động ART năm 2027
+25-6	R	2	Cùng việc ký Tuyên bố chung ART, câu chữ khác
+25-7	R	2	Cùng việc hoàn tất đàm phán ART, câu chữ khác
+25-8	E	2	Cùng việc ký ART, thêm số liệu kim ngạch
+25-9	R	2	Cùng việc ký Tuyên bố chung ART, câu chữ khác
+25-10	T	3	Đàm phán Canada và Mỹ, việc khác
+26-0	T	1	Cùng ngày nhưng thời điểm trước tăng giá, số liệu khác
+26-1	E	1	Cùng đợt tăng giá vàng sáng 18/12, phạm vi rộng hơn
+26-2	E	1	Cùng đợt tăng giá sáng 18/12, nhiều thương hiệu
+26-3	T	3	Bản tin giá vàng khác ngày
+26-4	E	1	Cùng đợt tăng sáng 18/12, bảng giá thương hiệu khác
+26-5	T	3	Bản tin giá vàng khác ngày
+26-6	T	3	Bản tin giá vàng khác ngày
+26-7	T	3	Bản tin giá vàng khác ngày
+27-0	T	2	Phát hiện dầu Sư Tử Đỏ, khác kết quả kinh doanh
+27-1	T	2	Phát hiện dầu Sư Tử Đỏ, khác kết quả kinh doanh
+27-2	E	3	Cùng công bố lãi 120.000 tỷ, thêm chuyện nguồn cung
+28-0	U	3	Tin sinh con là mốc trước chuyến thăm của bạn
+29-0	E	3	Cùng phát biểu Thủ tướng tại hội nghị Đà Nẵng
+29-1	U	1	Cùng hội nghị nhưng việc chính là thuế ART
+29-2	E	2	Cùng hội nghị công bố quy hoạch, thêm nội dung quy hoạch
+29-3	U	1	Cùng hội nghị nhưng nhấn doanh nghiệp nội địa 2027
+29-4	C	3	Trùng tít và nội dung nguyên văn
+29-5	E	2	Cùng hội nghị công bố quy hoạch, góc nội dung quy hoạch
+30-0	T	3	Bản tin giá vàng khác ngày
+30-1	E	1	Cùng ngày 16/12, giá đi ngang, nhấn thương hiệu SJC
+30-2	T	3	Bản tin giá vàng khác ngày
+30-3	T	3	Bản tin giá vàng khác ngày
+30-4	T	3	Bản tin giá vàng khác ngày
+30-5	T	3	Bản tin giá vàng khác ngày
+30-6	T	3	Bản tin giá vàng khác ngày
+30-7	E	1	Cùng giá vàng sáng 16/12, nhấn thị trường thế giới
+32-0	E	3	Cùng kết luận thanh tra, thêm chuyển Bộ Công an
+33-0	N	2	Lễ vinh danh doanh nghiệp, không liên quan nghiên cứu
+33-1	T	1	Chung chủ đề nâng giá trị nội địa, việc khác
+33-2	C	3	Trùng tít và nội dung nguyên văn
+34-0	R	3	Cùng giải thưởng của Jotun, cùng dữ kiện
+35-0	E	3	Cùng việc đổi tên, thêm thỏa thuận mua Airbus
+35-1	E	3	Cùng việc đổi tên, thêm người đại diện mới
+35-2	E	3	Cùng việc đổi tên, thêm kế hoạch mua tàu bay
+35-3	E	3	Cùng việc đổi tên, thêm bối cảnh Vietravel thoái vốn
+35-4	E	3	Cùng việc đổi tên, góc tiếp quản của T&T
+35-5	E	2	Cùng việc đổi tên, thêm đổi tên miền và nhận diện
+36-0	N	3	Nhận định bất động sản, không liên quan lễ trao giải
+36-1	T	1	Cùng lễ trao giải nhưng chỉ nói Vinachem
+36-2	T	1	Cùng lễ trao giải nhưng chỉ nói Flamingo
+36-3	N	2	Nghiên cứu 40 năm Đổi mới, không liên quan
+36-4	E	1	Cùng lễ trao giải, nhấn phát biểu của Thứ trưởng
+37-0	R	2	Cùng tít, cùng cuộc họp nghị định xăng dầu
+37-1	T	3	Kịch bản tăng trưởng 2027, việc khác
+37-2	T	2	Kiểm soát giá cuối năm, việc khác
+37-3	E	2	Cùng cuộc họp, thêm báo cáo của Bộ Công Thương
+37-4	U	3	Doanh nghiệp kiến nghị sửa dự thảo sau cuộc họp
+37-5	E	2	Cùng chỉ đạo hoàn thiện nghị định xăng dầu
+37-6	U	2	Bộ yêu cầu thống kê cửa hàng, bước tiếp theo
+38-0	E	2	Cùng việc Chủ tịch VTD mua cổ phiếu, kèm tin khác
+38-1	T	2	Điểm tin nhiều việc, VTD chỉ là một mục
+38-2	T	3	MB tăng vốn, doanh nghiệp khác
+38-3	T	3	Dragon Capital mua IPO HDS, việc khác
+39-0	T	2	Bài riêng về PNJ, seed tổng hợp nhiều việc
+39-1	T	3	Quy chế phân bảng HOSE, việc khác
+39-2	T	3	Chuyên mục định kỳ khác ngày
+39-3	T	3	Chuyên mục định kỳ khác ngày
+39-4	T	3	Chuyên mục định kỳ khác ngày
+39-5	T	2	Bài riêng về TMB, seed tổng hợp nhiều việc
+40-0	T	3	Vụ chuyển nhầm 1,5 tỷ ở TP.HCM, việc khác
+40-1	R	3	Cùng vụ bà Nga chuyển nhầm, cùng dữ kiện
+40-2	T	3	Vụ chuyển nhầm ở Trung Quốc, việc khác
+41-0	T	3	Kết quả xổ số khác miền, khác ngày
+41-1	T	3	Kết quả xổ số khác miền, khác ngày
+42-0	T	2	Quảng bá Beachtro Tower, dự án khác
+42-1	E	1	Cùng tít, seed thêm nhiều dự án ngoài The Cityon
+42-2	E	1	Chung bài gốc, bản này chỉ nói The Cityon
+42-3	E	1	Cùng tít và mở bài, seed thêm nhiều dự án
+42-4	T	1	Giải thưởng của RETI, chỉ chung ngành bất động sản
+43-0	T	3	Công bố cùng loại nhưng của BID
+43-1	U	2	Nghị quyết kết quả ESOP, bước dẫn tới đổi số cổ phiếu
+43-2	U	2	Công văn UBCKNN về ESOP, mốc khác
+43-3	U	1	Nghị quyết HĐQT số 58, 59, có thể liên quan ESOP
+43-4	R	2	Cùng thông báo của SHB, có nêu con số
+43-5	T	3	Công bố của BID, ngân hàng khác
+44-0	T	2	Bộ trưởng gặp Citigroup, cuộc làm việc khác
+44-1	C	3	Trùng tít và nội dung nguyên văn
+44-2	R	2	Cùng tọa đàm về hiệp định thuế, câu chữ khác
+44-3	R	2	Cùng tọa đàm về hiệp định thuế, câu chữ khác
+44-4	T	3	Tuyên bố chung ART, hiệp định khác
+45-0	E	2	Cùng phiên họp chuẩn bị Kỳ họp 3, thêm chất vấn
+45-1	E	2	Cùng phiên họp, thêm tổng kết Kỳ họp 2
+45-2	E	2	Cùng phiên họp, thêm tổng kết Kỳ họp 2
+46-0	R	2	Cùng việc khởi động chiến dịch Cùng Khỏe
+47-0	E	3	Cùng quyết định giao đất, thêm chuyện thế chấp
+47-1	T	3	Giao đất cho An Hưng, dự án khác
+48-0	T	2	Giá vàng trong nước, seed nói vàng thế giới
+48-1	T	3	Bản tin giá vàng khác ngày
+48-2	E	2	Cùng đợt tăng vàng thế giới 17/12, thêm trong nước
+48-3	T	3	Bản tin giá vàng khác ngày
+48-4	E	2	Cùng phiên vàng thế giới 17/12, khác giờ chốt giá
+48-5	T	3	Vàng thế giới phiên 15/12, khác ngày
+48-6	T	2	Bản tin giá bạc, mặt hàng khác
+48-7	E	1	Cùng nhịp tăng do USD yếu, thêm vàng trong nước
+49-0	N	3	Cây lộc vừng Hà Nội, không liên quan
+49-1	C	2	Cùng tít, mở bài trùng nguyên văn
+49-2	N	2	So sánh GDP Việt Nam và Thái Lan, không liên quan
+50-0	T	2	Cùng loại bài công trình lớn, công trình khác
+50-1	T	2	Cùng loại bài công trình lớn, công trình khác
+51-0	U	1	Cùng trận CAHN gặp HAGL, nhưng chuyện bên lề khác
+52-0	E	3	Cùng công nhận đấu giá Thủ Thiêm, thêm lịch sử đấu giá
+52-1	E	3	Cùng công nhận đấu giá, thêm so sánh giá khởi điểm
+53-0	T	3	Tổng quan thị trường bảo hiểm, việc khác
+53-1	T	2	Tổng hợp chính sách, bảo hiểm nông nghiệp chỉ một mục
+53-2	T	3	Hủy hợp đồng nhân thọ, việc khác
+54-0	N	3	Rủi ro AI, không liên quan LNG
+54-1	T	3	Qatar tăng giao LNG, việc khác cùng ngành
+54-2	N	3	Truy xuất nông sản, không liên quan
+54-3	R	2	Cùng tít, cùng dữ kiện LNG giảm 11%
+55-0	E	2	Cùng cuộc họp Bộ trưởng, thêm đề xuất hai đoạn
+56-0	T	3	Bài tử vi con giáp khác
+56-1	T	3	Bài tử vi con giáp khác
+56-2	T	3	Bài tử vi con giáp khác
+57-0	R	2	Cùng lịch chốt quyền tuần 14-18/12, câu chữ khác
+57-1	T	3	Cổ tức riêng của Sơn Hải Phòng
+57-2	T	2	Cổ tức riêng của Traphaco, seed là tổng hợp
+57-3	C	2	Cùng tít, thân bài gần nguyên văn
+57-4	N	2	F88 nộp hồ sơ niêm yết, không liên quan cổ tức
+58-0	E	2	Cùng dự G20 và phát biểu, dạng bài tường thuật
+58-1	C	2	Cùng toàn văn phát biểu, khác lời dẫn
+58-2	C	3	Trùng tít và toàn văn phát biểu
+58-3	E	2	Cùng dự G20 và phát biểu, dạng bài tường thuật
+58-4	T	2	Phát biểu tại diễn đàn công nghệ, sự kiện khác
+58-5	E	2	Cùng ba định hướng tại G20, dạng bài tường thuật
+59-0	T	2	Đợt không khí lạnh ngày 16/12, khác đợt
+59-1	E	2	Cùng đợt rét 19-22/12, bản tin cùng ngày
+59-2	U	2	Dự báo trước khi đợt rét đến, mốc khác
+59-3	U	2	Dự báo trước khi đợt rét đến, mốc khác
+59-4	U	2	Dự báo trước khi đợt rét đến, mốc khác
+59-5	U	1	Bản tin 16/12, chỉ dự báo sớm đợt rét này
+60-0	E	2	Cùng khoản đầu tư LVF1, thêm mức lãi cụ thể
+60-1	R	2	Cùng tít, cùng nội dung LVF1 đầu tư AgriS
+60-2	E	2	Cùng khoản đầu tư LVF1, nhấn mức lãi 150%
+60-3	E	2	Cùng khoản đầu tư LVF1, nhấn mức lãi
+60-4	E	2	Cùng khoản đầu tư LVF1, thêm diễn biến sở hữu
+61-0	E	3	Cùng dự thảo bồi thường Dĩ An, thêm số hộ

@@ -128,6 +128,7 @@ any governed document; open a body only when its summary is relevant.
 |---|---|---|---|
 | [PLN-20261008-0923-us039-handoff-remaining-work](../plans/20261008-0923-us039-handoff-remaining-work/plan.md) | executing | US-039 handoff, remaining knowledge framework work | Compact state of the ADR-0021 knowledge framework after G1-G4, and the work packages another agent can pick up without this conversation. |
 | [PLN-20261123-1510-production-upgrade-to-article-compact-v3-and-sync](../plans/20261123-1510-production-upgrade-to-article-compact-v3-and-sync/plan.md) | approved | Production upgrade to article-compact-v3 and sync M1 for fpa-toolkit | Approved lean plan to the M1 sync SHA on 2026-11-27, run directly on FRA - Data/news (ADR-0027 live, prefix and catalog, test safety, v3 code with flag off, agy cost sample), with gates, reviewers and a split rule. |
+| [PLN-20261225-1033-event-unit](../plans/20261225-1033-event-unit/plan.md) | draft | Event unit research and gate 1 decision | Research package for an event layer above articles, with current state, event definition, option comparison and an ADR draft; it stops at gate 1 and contains no implementation plan. |
 
 ## fact
 
