@@ -2,7 +2,7 @@
 id: US-063
 type: story
 title: Stage 1 zero-token event foundation, legal copy guards, plugin consolidation, and watchlist alerts
-status: in_progress
+status: implemented
 branch: feat/chot1-event-foundation
 lane: normal
 created: 2026-12-25
