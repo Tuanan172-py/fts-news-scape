@@ -191,3 +191,34 @@ def test_opencode_runner_batch_caps_and_quota_status(tmp_path: Path, monkeypatch
     res = runner.run_batch("article_W_03", task, tmp_path / "out", force=True)
     assert res.ok is False
     assert res.status == "QUOTA"
+
+
+def test_opencode_free_usage_limit_classified_as_quota(tmp_path: Path, monkeypatch):
+    """Verify OpenCode 'Free usage limit reached' maps to QUOTA instead of FATAL."""
+    task = tmp_path / "article_W_04.task.json"
+    task.write_text(
+        json.dumps({"d": "2026-12-22", "n": 1, "a": [{"i": 0, "t": "Thị trường tăng", "p": PARAS}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    def fake_limit(cmd, **kwargs):
+        return _MockCompletedProcess(
+            stdout=json.dumps({
+                "type": "error",
+                "error": {
+                    "message": "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."
+                },
+            }),
+            returncode=1,
+        )
+
+    monkeypatch.setattr(ocr.subprocess, "run", fake_limit)
+    monkeypatch.setattr(ocr.time, "sleep", lambda _: None)
+    runner = ocr.OpencodeRunner(
+        model="opencode/hy4-flash-free#none",
+        fallback_models=["opencode/nemotron-3.5-super-vl-free#none"],
+        stagger_seconds=0,
+    )
+    res = runner.run_batch("article_W_04", task, tmp_path / "out", force=True)
+    assert res.ok is False
+    assert res.status == "QUOTA"

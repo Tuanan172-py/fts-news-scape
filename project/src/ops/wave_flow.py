@@ -682,6 +682,11 @@ class WaveSteps:
             completed_ids=completed,
             refund_attempts=refund_attempts,
         )
+        manifest_path = self.task_dir / f"wave_{wave_id}.json"
+        if manifest_path.is_file():
+            cancelled_dir = self.task_dir / "_cancelled"
+            cancelled_dir.mkdir(parents=True, exist_ok=True)
+            manifest_path.replace(cancelled_dir / manifest_path.name)
         info["salvaged"] = len(completed)
         self.store.emit(
             "wave.salvaged",

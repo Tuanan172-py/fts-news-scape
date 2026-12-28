@@ -81,7 +81,10 @@ def _classify_cli_error(combined_err: str) -> str:
         "please sign in", "login required", "not logged in", "invalid api key",
     )):
         return "AUTH"
-    if any(tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit", "rate_limit")):
+    if any(tok in low for tok in (
+        "429", "resource_exhausted", "quota", "rate limit", "rate_limit",
+        "free usage limit", "usage limit reached", "opencode go",
+    )):
         return "QUOTA"
     if any(tok in low for tok in ("timeout", "timed out")):
         return "TIMEOUT"
@@ -447,9 +450,9 @@ class OpencodeRunner:
                             tokens_info = part.get("tokens", {})
                             if tokens_info:
                                 usage_data = {
-                                    "prompt_tokens": tokens_info.get("input", 0),
-                                    "completion_tokens": tokens_info.get("output", 0),
-                                    "total_tokens": tokens_info.get("total", 0),
+                                    "prompt_tokens": usage_data.get("prompt_tokens", 0) + int(tokens_info.get("input", 0) or 0),
+                                    "completion_tokens": usage_data.get("completion_tokens", 0) + int(tokens_info.get("output", 0) or 0),
+                                    "total_tokens": usage_data.get("total_tokens", 0) + int(tokens_info.get("total", 0) or 0),
                                 }
                         elif ev_type == "error":
                             err_data = ev.get("error", {})

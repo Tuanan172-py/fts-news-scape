@@ -191,66 +191,79 @@ def call_agy(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
 
 
 def call_opencode(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
-    """Call OpenCode CLI in an isolated empty directory as sentinel fallback.
+    """Call OpenCode CLI in an isolated empty directory as sentinel runner.
 
     Args:
         prompt: Operations context.
-        timeout_s: Time limit.
+        timeout_s: Time limit per model attempt.
 
     Returns:
         Response text of the model.
 
     Raises:
-        RuntimeError: If OpenCode fails, times out or returns an empty response.
+        RuntimeError: If all configured OpenCode models fail, time out or return empty.
     """
     import shutil
     import tempfile
 
-    from src.agent.opencode_runner import DEFAULT_MODEL, resolve_opencode
+    from src.agent.opencode_runner import OpencodeRunner, resolve_opencode
 
-    work = Path(tempfile.mkdtemp(prefix="oc_sentinel_"))
+    runner = OpencodeRunner()
+    models = list(dict.fromkeys([runner.model, *runner.fallback_models]))
+    opencode_bin = resolve_opencode()
     payload = f"{PERSONA}{GUARD}\n\n## NGỮ CẢNH VẬN HÀNH:\n{prompt}\n"
-    try:
-        cmd = [resolve_opencode(), "run", "--standalone", "--format", "json", "-m", DEFAULT_MODEL]
-        proc = subprocess.run(
-            cmd,
-            input=payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(work),
-            timeout=timeout_s,
-            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"opencode quá hạn {timeout_s}s") from exc
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"opencode thoát {proc.returncode}: {(proc.stderr or '')[:300]}")
-    response = ""
-    for line in (proc.stdout or "").splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
+    last_err = ""
+    for model in models:
+        work = Path(tempfile.mkdtemp(prefix="oc_sentinel_"))
         try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
+            cmd = [opencode_bin, "run", "--standalone", "--format", "json", "-m", model]
+            proc = subprocess.run(
+                cmd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=str(work),
+                timeout=timeout_s,
+                creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        except subprocess.TimeoutExpired:
+            last_err = f"{model}: quá hạn {timeout_s}s"
             continue
-        if ev.get("type") == "text":
-            response += (ev.get("part") or {}).get("text", "")
-    if not response.strip():
-        raise RuntimeError("opencode trả về rỗng")
-    return response
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        response = ""
+        err_msg = ""
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ev_type = ev.get("type")
+            if ev_type == "text":
+                response += (ev.get("part") or {}).get("text", "")
+            elif ev_type == "error":
+                err_data = ev.get("error") or {}
+                err_msg = (err_data.get("data") or {}).get("message") or err_data.get("message") or str(err_data)
+        if proc.returncode == 0 and not err_msg and response.strip():
+            return response
+        detail = err_msg or (proc.stderr or "")[:300] or f"exit {proc.returncode}"
+        last_err = f"{model}: {detail}"
+    raise RuntimeError(f"opencode lỗi ({last_err})")
 
 
-def call_sentinel(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
-    """Call sentinel via agy first and fall back to OpenCode when agy fails.
+def call_sentinel(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S,
+                  primary_provider: str | None = None) -> str:
+    """Call sentinel via the preferred provider first and fall back to the backup.
 
     Args:
         prompt: Operations context.
         timeout_s: Time limit per provider attempt.
+        primary_provider: Preferred provider (`opencode` tries OpenCode first; otherwise agy).
 
     Returns:
         Response text of the model.
@@ -258,6 +271,14 @@ def call_sentinel(prompt: str, *, timeout_s: int = SENTINEL_TIMEOUT_S) -> str:
     Raises:
         RuntimeError: If both agy and OpenCode fail.
     """
+    if primary_provider == "opencode":
+        try:
+            return call_opencode(prompt, timeout_s=timeout_s)
+        except Exception as oc_exc:  # noqa: BLE001 — fallback to agy on any OpenCode failure
+            try:
+                return call_agy(prompt, timeout_s=timeout_s)
+            except Exception as agy_exc:  # noqa: BLE001
+                raise RuntimeError(f"opencode lỗi ({oc_exc}); agy lỗi ({agy_exc})") from agy_exc
     try:
         return call_agy(prompt, timeout_s=timeout_s)
     except Exception as agy_exc:  # noqa: BLE001 — fallback to OpenCode on any agy failure
@@ -283,7 +304,17 @@ def diagnose(store: OpsStore, breakers: Breakers, log_dir: Path, wave_id: str | 
     """
     ctx = build_context(store, breakers, log_dir, wave_id)
     try:
-        d = parse_diagnosis(call(ctx), wave_id)
+        if call is call_sentinel:
+            from src.ops.order import load_order
+
+            w = store.wave(wave_id) if wave_id else None
+            primary = (w["provider"] if w and w["provider"] else None) or (
+                load_order(log_dir.parent / "standing_order.yaml").provider
+            )
+            raw_text = call_sentinel(ctx, primary_provider=primary)
+        else:
+            raw_text = call(ctx)
+        d = parse_diagnosis(raw_text, wave_id)
     except Exception as exc:  # noqa: BLE001 — a sentinel failure must not break the daemon
         d = Diagnosis(summary=f"Sentinel không chạy được: {exc}", causes=[], command="none",
                       rationale="Chẩn đoán thủ công bằng /log và pipeline_radar.py status.")

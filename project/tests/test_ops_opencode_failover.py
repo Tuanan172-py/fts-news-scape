@@ -100,3 +100,35 @@ def test_sentinel_allows_opencode_and_falls_back_when_agy_fails(monkeypatch):
     monkeypatch.setattr(sentinel, "call_agy", lambda prompt, timeout_s=240: (_ for _ in ()).throw(RuntimeError("auth")))
     monkeypatch.setattr(sentinel, "call_opencode", lambda prompt, timeout_s=240: '{"chan_doan":"ok"}')
     assert sentinel.call_sentinel("ctx") == '{"chan_doan":"ok"}'
+
+
+def test_breaker_classifies_opencode_free_usage_limit_as_quota_and_sentinel_prefers_opencode(
+    tmp_path: Path, monkeypatch
+):
+    """Verify breaker maps OpenCode free-tier limit to QUOTA and sentinel respects primary_provider."""
+    err = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going."
+    assert br.classify(err) == br.QUOTA
+    assert br.classify_batch("FATAL", err) == br.QUOTA
+
+    called: list[str] = []
+    monkeypatch.setattr(sentinel, "call_opencode", lambda prompt, timeout_s=240: (called.append("opencode"), '{"chan_doan":"oc"}')[1])
+    monkeypatch.setattr(sentinel, "call_agy", lambda prompt, timeout_s=240: (called.append("agy"), '{"chan_doan":"agy"}')[1])
+    assert sentinel.call_sentinel("ctx", primary_provider="opencode") == '{"chan_doan":"oc"}'
+    assert called == ["opencode"]
+
+    from src.ops.wave_flow import WaveSteps
+
+    cfg = load_config()
+    paths = resolve_paths(tmp_path / "data2")
+    paths.data_dir.mkdir(parents=True, exist_ok=True)
+    store = OpsStore(paths.ops_db, log_dir=paths.log_dir)
+    task_dir = tmp_path / "tasks"
+    out_dir = tmp_path / "out"
+    task_dir.mkdir()
+    out_dir.mkdir()
+    (task_dir / "wave_W12220049.json").write_text('{"wave":"W12220049"}', encoding="utf-8")
+    store.upsert_wave("W12220049", status="PARKED", target_date="2026-12-19", provider="opencode")
+    steps = WaveSteps(store, cfg, paths, task_dir=task_dir, out_dir=out_dir)
+    steps.salvage_parked_wave("W12220049", reason="test", refund_attempts=False)
+    assert not (task_dir / "wave_W12220049.json").exists()
+    assert (task_dir / "_cancelled" / "wave_W12220049.json").exists()

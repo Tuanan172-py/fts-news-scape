@@ -21,7 +21,8 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
                       r"not logged in|login required|please log ?in|please sign ?in|re-?authenticate|"
                       r"authentication required|visit the url to log ?in|freetiererror|"
                       r"invalid[_ ]credentials|token (?:has )?expired|đăng nhập", re.I)),
-    (QUOTA, re.compile(r"\b429\b|resource[_ ]exhausted|quota|rate[_ ]?limit|hạn mức", re.I)),
+    (QUOTA, re.compile(r"\b429\b|resource[_ ]exhausted|quota|rate[_ ]?limit|hạn mức|"
+                       r"free usage limit|usage limit reached|opencode go", re.I)),
     (NETWORK, re.compile(r"getaddrinfo|name resolution|connection (?:reset|refused|aborted|error)|"
                          r"connecterror|network is unreachable|no route to host|"
                          r"ssl(?:error)?|econn|enotfound|\b50[234]\b|unavailable|bad gateway|"

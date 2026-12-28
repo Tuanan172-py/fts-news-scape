@@ -106,6 +106,7 @@ any governed document; open a body only when its summary is relevant.
 | [US-061](stories/US-061-harden-agy-sandbox-hooks-profile-cleanup-quota-backoff.md) | implemented | Harden agy sandbox hooks, profile cleanup, quota backoff, KPI hygiene, and attempt pruning | Fix agy Zero-Tool hooks path and schema, auto-clean worker sandboxes, honor 429 reset hints with bounded breaker backoff, skip PARKED provider metrics, prune completed attempt rows, and raise research_publish stale_hours to cover overnight gaps. |
 | [US-062](stories/US-062-integrate-opencode-free-tier-failover-and-agy-v1.md) | implemented | Integrate OpenCode free-tier failover and agy v1.6.0 sandbox auth | Promote empirically benchmarked OpenCode free-tier models into ops_daemon 3-provider failover (batch 25) and propagate agy v1.6.0 unified-session markers in worker sandboxes. |
 | [US-063](stories/US-063-stage1-zero-token-event-foundation-and-plugin-upgrade.md) | implemented | Stage 1 zero-token event foundation, legal copy guards, plugin consolidation, and watchlist alerts | Deliver the Stage 1 zero-token event foundation across intraday hot-lane prioritization, legal filing copy guards, stable cluster identity, Excel event view, six consolidated market-intel skills, and watchlist Telegram push alerts. |
+| [US-064](stories/US-064-fix-opencode-quota-failover-sentinel-provider-routing-and.md) | implemented | Fix OpenCode quota failover, sentinel provider routing, and cancelled wave cleanup | Classify OpenCode free-tier usage limits as QUOTA so daemon failover activates without demoting to L0, route sentinel to the active provider, and archive cancelled wave manifests. |
 
 ## proposal
 
@@ -199,6 +200,7 @@ any governed document; open a body only when its summary is relevant.
 | [None](../.agents/skills/gold-financial-analyst/SKILL.md) | None |  |  |
 | [None](../.agents/skills/harness-auditor/SKILL.md) | None |  |  |
 | [None](../.agents/skills/how/SKILL.md) | None |  |  |
+| [None](../.agents/skills/issue-intake-strategist/SKILL.md) | None |  |  |
 | [None](../.agents/skills/l1-entity-matcher/SKILL.md) | None |  |  |
 | [None](../.agents/skills/materiality-triage/SKILL.md) | None |  |  |
 | [None](../.agents/skills/multi-agent-orchestrator-governance/SKILL.md) | None |  |  |
